@@ -1,0 +1,16 @@
+{
+  "id": "chatcmpl-AzX7k2d9",
+  "object": "chat.completion",
+  "created": 1767052802,
+  "model": "gpt-4.1-2025-04-14",
+  "prompt_filter_results": [{"prompt_index": 0, "content_filter_results": {"hate": {"filtered": false, "severity": "safe"}}}],
+  "choices": [
+    {
+      "index": 0,
+      "finish_reason": "stop",
+      "message": {"role": "assistant", "content": "{\"city\": \"Paris\", \"country\": \"France\"}"},
+      "content_filter_results": {"hate": {"filtered": false, "severity": "safe"}}
+    }
+  ],
+  "usage": {"prompt_tokens": 41, "completion_tokens": 14, "total_tokens": 55}
+}

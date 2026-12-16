@@ -1,0 +1,17 @@
+{
+  "candidates": [
+    {
+      "content": {
+        "parts": [
+          {"text": "Paris is the capital of France.", "thought": true, "thoughtSignature": "CiQBjz1rX8nb3Q"},
+          {"text": "Paris is the capital of France."}
+        ],
+        "role": "model"
+      },
+      "finishReason": "STOP",
+      "index": 0
+    }
+  ],
+  "usageMetadata": {"promptTokenCount": 12, "candidatesTokenCount": 7, "totalTokenCount": 45, "thoughtsTokenCount": 26},
+  "modelVersion": "gemini-2.5-flash"
+}

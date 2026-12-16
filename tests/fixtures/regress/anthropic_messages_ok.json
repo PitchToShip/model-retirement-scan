@@ -1,0 +1,13 @@
+{
+  "id": "msg_01XFDUDYJgAACzvnptvVoYEL",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {"type": "thinking", "thinking": "The user asks for the capital of France. That is Paris.", "signature": "EqQBCgIYAhIM1gbcDa9GJwZA2b3hGgxBdMJ"},
+    {"type": "text", "text": "The capital of France is Paris."}
+  ],
+  "stop_reason": "end_turn",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 37, "cache_creation_input_tokens": 0, "cache_read_input_tokens": 0, "output_tokens": 52}
+}

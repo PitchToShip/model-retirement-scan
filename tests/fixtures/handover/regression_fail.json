@@ -1,0 +1,73 @@
+{
+  "tool_version": "1.4.0",
+  "kind": "regression",
+  "created_at": "2026-12-16T10:30:00Z",
+  "prompts_file": "prompts-extra.jsonl",
+  "prompts_sha256": "9a8b7c6d5e4f30291817161514131211100f0e0d0c0b0a090807060504030201",
+  "judge": {"spec": "openai:gpt-6-luna", "provider": "openai", "model": "gpt-6-luna"},
+  "old": {"spec": "anthropic:claude-3-5-sonnet-20241022", "provider": "anthropic", "model": "claude-3-5-sonnet-20241022"},
+  "new": {"spec": "anthropic:claude-sonnet-4-5", "provider": "anthropic", "model": "claude-sonnet-4-5"},
+  "settings": {"threshold": 0.95, "max_length_ratio": 2.0, "require_same_as_old": false},
+  "summary": {
+    "prompts": 3,
+    "passed": 1,
+    "failed": 2,
+    "errors_old": 0,
+    "errors_new": 1,
+    "pass_rate": 0.3333,
+    "threshold": 0.95,
+    "result": "FAIL",
+    "regressions": 2,
+    "same_as_old": 0,
+    "latency_ms": {
+      "old": {"p50": 930.0, "p95": 1800.5, "mean": 1010.2},
+      "new": {"p50": 1120.8, "p95": 2400.0, "mean": 1210.6}
+    },
+    "tokens": {
+      "old": {"input": 900, "output": 450},
+      "new": {"input": 900, "output": 980}
+    },
+    "cost": {"old": 0.0123, "new": 0.0345},
+    "cost_change_pct": 180.5,
+    "judge": {"equivalent": 1, "better": 0, "worse": 1, "error": 0}
+  },
+  "notes": ["Checks are only as good as the prompt set."],
+  "results": [
+    {
+      "id": "p1",
+      "outcome": "pass",
+      "regression": false,
+      "old": {"output": "Paris.", "error": null, "refused": false, "finish_reason": "end_turn", "input_tokens": 300, "output_tokens": 150, "latency_ms": 930.0},
+      "new": {"output": "Paris.", "error": null, "refused": false, "finish_reason": "end_turn", "input_tokens": 300, "output_tokens": 160, "latency_ms": 1120.8},
+      "checks": [{"name": "must_contain", "passed_old": true, "passed_new": true, "detail": "found 'Paris'"}],
+      "comparisons": [{"name": "length_ratio", "passed": true, "detail": "ratio 1.00"}],
+      "judge": {"verdict": "equivalent", "reason": "Same answer.", "error": null},
+      "cost_old": 0.0031,
+      "cost_new": 0.0042
+    },
+    {
+      "id": "p2",
+      "outcome": "fail",
+      "regression": true,
+      "old": {"output": "{\"city\": \"Oslo\"}", "error": null, "refused": false, "finish_reason": "end_turn", "input_tokens": 300, "output_tokens": 150, "latency_ms": 1010.0},
+      "new": {"output": "Sure! Here is the JSON: {\"city\": \"Oslo\"}", "error": null, "refused": false, "finish_reason": "end_turn", "input_tokens": 300, "output_tokens": 330, "latency_ms": 1500.0},
+      "checks": [{"name": "json", "passed_old": true, "passed_new": false, "detail": "not JSON: Expecting value"}],
+      "comparisons": [{"name": "length_ratio", "passed": false, "detail": "ratio 2.20"}],
+      "judge": {"verdict": "worse", "reason": "Adds prose around the JSON.", "error": null},
+      "cost_old": 0.0040,
+      "cost_new": 0.0115
+    },
+    {
+      "id": "p3",
+      "outcome": "error",
+      "regression": true,
+      "old": {"output": "Four.", "error": null, "refused": false, "finish_reason": "end_turn", "input_tokens": 300, "output_tokens": 140, "latency_ms": 1050.0},
+      "new": {"output": "", "error": "HTTP 429: rate limited", "refused": false, "finish_reason": null, "input_tokens": null, "output_tokens": null, "latency_ms": null},
+      "checks": [],
+      "comparisons": [{"name": "length_ratio", "passed": null, "detail": "new output unavailable"}],
+      "judge": null,
+      "cost_old": 0.0052,
+      "cost_new": null
+    }
+  ]
+}
