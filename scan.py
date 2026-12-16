@@ -20,7 +20,7 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TOOL_VERSION = "1.2.0"
+TOOL_VERSION = "1.3.0"
 HERE = Path(__file__).resolve().parent
 # Providers in the data file. A model record without a "provider" field is OpenAI (schema v1).
 PROVIDERS = ("openai", "anthropic", "google")
@@ -67,6 +67,20 @@ MODEL_KEY = r"(?:model|engine|deployment)(?:_?name)?[\"']?\s*[:=]\s*[\"']?"
 # --deployment-name curie. (--model=o3 is already covered by MODEL_KEY.)
 MODEL_FLAG = (r"(?<![" + ID_CHAR + r"])-{1,2}(?:[A-Za-z0-9]+[-_]){0,4}"
               r"(?:model|engine|deployment)(?:[-_]?name)?\s+[\"']?")
+
+# Partner-platform spellings of Anthropic IDs, matched only with --partner-ids.
+# Amazon Bedrock: anthropic.<id>-v1:0, with an optional region prefix (us., eu., ...).
+# The lookbehind keeps it whole inside an ARN ("/us.anthropic.<id>-v1:0").
+# Vertex AI: <id>@<YYYYMMDD>. The regexes only find the spelling; scan_tree decides
+# whether the captured text names a listed Anthropic ID.
+PARTNER_NOTE = "partner platform spelling: the partner sets its own retirement date"
+BEDROCK_RE = re.compile(
+    r"(?<![" + ID_CHAR + r"])(?:(?:us|eu|apac|global|jp|au|ca|us-gov)\.)?"
+    r"anthropic\.(?P<bd>[A-Za-z0-9][A-Za-z0-9.\-]{0,99}?)-v\d+:\d+(?![" + ID_CHAR + r"])"
+)
+VERTEX_RE = re.compile(
+    r"(?<![" + ID_CHAR + r"@.])(?P<vx>[A-Za-z0-9][A-Za-z0-9.\-]{0,99}@\d{8})(?![" + ID_CHAR + r"])"
+)
 
 SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,})")
 # Key-named values: the key ends in one of these words, optionally followed by more
@@ -128,6 +142,8 @@ class Finding:
     replacement: str
     source_url: str
     provider: str = LEGACY_PROVIDER
+    # "" for a listed spelling; PARTNER_NOTE for a partner-platform spelling (--partner-ids).
+    note: str = ""
 
 
 @dataclass
@@ -138,6 +154,7 @@ class ScanResult:
     # One entry per provider scanned: provider, source_url, fetched, count of IDs.
     providers: list[dict] = field(default_factory=list)
     ignore_case: bool = False
+    partner_ids: bool = False
     provider_filter: str = "all"
     files_scanned: int = 0
     skipped: list[dict] = field(default_factory=list)
@@ -211,9 +228,13 @@ def is_short_id(mid: str) -> bool:
     return len(mid) < SHORT_ID_LEN or mid in LEGACY_SHORT_IDS
 
 
-def build_matcher(models: list[Model], ignore_case: bool = False) -> re.Pattern:
-    """One compiled pattern with four named alternatives:
+def build_matcher(models: list[Model], ignore_case: bool = False,
+                  partner_ids: bool = False) -> re.Pattern:
+    """One compiled pattern with these named alternatives:
 
+    - bd, vx: partner-platform spellings (Bedrock, Vertex AI). Only with partner_ids,
+      and only when the data has Anthropic IDs. They come first, so a Vertex spelling
+      such as claude-3-haiku@20240307 is not read as the plain alias.
     - long: a whole-token id (longest first, so the longest id wins).
     - q: a short id that is exactly a quoted string literal.
     - k: a short id that is the value of a model-like key (model, engine, deployment ...).
@@ -226,6 +247,9 @@ def build_matcher(models: list[Model], ignore_case: bool = False) -> re.Pattern:
     longs = sorted((i for i in ids if not is_short_id(i)), key=lambda s: (-len(s), s))
     shorts = sorted((i for i in ids if is_short_id(i)), key=lambda s: (-len(s), s))
     parts = []
+    if partner_ids and any(m.provider == "anthropic" for m in models):
+        parts.append(BEDROCK_RE.pattern)
+        parts.append(VERTEX_RE.pattern)
     if longs:
         alt = "|".join(re.escape(i) for i in longs)
         parts.append(r"(?<![" + ID_CHAR + r"])(?P<long>" + alt + r")(?![" + ID_CHAR + r"])(?!\.[A-Za-z0-9])")
@@ -240,15 +264,52 @@ def build_matcher(models: list[Model], ignore_case: bool = False) -> re.Pattern:
     return re.compile("|".join("(?:" + p + ")" for p in parts), flags)
 
 
-def find_ids(line: str, matcher: re.Pattern) -> list[tuple[int, int, str]]:
+def find_matches(line: str, matcher: re.Pattern) -> list[tuple[int, int, str, str]]:
+    """(start, end, text, kind) for each match. kind is the name of the alternative
+    that matched: long, q, k, f, bd (Bedrock) or vx (Vertex)."""
     out = []
     for m in matcher.finditer(line):
         # groupdict() holds only the groups this pattern has: a data file with only
         # short ids has no "long" group, and one with only long ids has no "q" or "k".
         for name, value in m.groupdict().items():
             if value is not None:
-                out.append((m.start(name), m.end(name), value))
+                out.append((m.start(name), m.end(name), value, name))
                 break
+    return out
+
+
+def find_ids(line: str, matcher: re.Pattern) -> list[tuple[int, int, str]]:
+    return [(start, end, text) for start, end, text, _ in find_matches(line, matcher)]
+
+
+def partner_model(kind: str, text: str, anthropic: dict[str, Model],
+                  ignore_case: bool) -> Model | None:
+    """The listed Anthropic model a partner spelling names, or None.
+
+    Bedrock: the text is the ID between "anthropic." and "-v1:0".
+    Vertex: <id>@<date> is the dated ID <id>-<date>, or the undated alias <id>.
+    """
+    key = text.lower() if ignore_case else text
+    if kind == "bd":
+        return anthropic.get(key)
+    base, _, date = key.partition("@")
+    return anthropic.get(f"{base}-{date}") or anthropic.get(base)
+
+
+def _resolve_partner(line: str, matches: list[tuple[int, int, str, str]],
+                     plain_matcher: re.Pattern, anthropic: dict[str, Model],
+                     ignore_case: bool) -> list[tuple[int, int, str, str]]:
+    """Replace each partner match that names no listed Anthropic ID with the matches a
+    default run finds inside the same span (for example gpt-4o in "gpt-4o@20240307")."""
+    plain = None
+    out = []
+    for start, end, text, kind in matches:
+        if kind not in ("bd", "vx") or partner_model(kind, text, anthropic, ignore_case):
+            out.append((start, end, text, kind))
+            continue
+        if plain is None:
+            plain = find_matches(line, plain_matcher)
+        out.extend(m for m in plain if start <= m[0] and m[1] <= end)
     return out
 
 
@@ -495,7 +556,8 @@ def provider_summary(models: list[Model]) -> list[dict]:
 
 
 def scan_tree(root: Path, models: list[Model], today: dt.date,
-              out_dir: Path | None = None, ignore_case: bool = False) -> ScanResult:
+              out_dir: Path | None = None, ignore_case: bool = False,
+              partner_ids: bool = False) -> ScanResult:
     root = root.resolve()
     result = ScanResult(
         root=str(root), today=today,
@@ -503,8 +565,12 @@ def scan_tree(root: Path, models: list[Model], today: dt.date,
         data_fetched=sorted({m.fetched for m in models if m.fetched}),
         providers=provider_summary(models),
         ignore_case=ignore_case,
+        partner_ids=partner_ids,
     )
-    matcher = build_matcher(models, ignore_case)
+    matcher = build_matcher(models, ignore_case, partner_ids)
+    # The matcher without the partner spellings. A partner spelling that names no listed
+    # Anthropic ID is re-read with it, so --partner-ids never hides a finding of a default run.
+    plain_matcher = build_matcher(models, ignore_case) if partner_ids else matcher
     if ignore_case:
         # Ids that differ only by letter case would make a match ambiguous.
         by_key: dict[str, Model] = {}
@@ -515,6 +581,8 @@ def scan_tree(root: Path, models: list[Model], today: dt.date,
             by_key[m.id.lower()] = m
     else:
         by_key = {m.id: m for m in models}
+    anthropic = {(k.lower() if ignore_case else k): m
+                 for k, m in by_key.items() if m.provider == "anthropic"}
     for path, rel in _walk(root, out_dir.resolve() if out_dir else None, result):
         try:
             text = _read_text(path)
@@ -529,8 +597,16 @@ def scan_tree(root: Path, models: list[Model], today: dt.date,
         result.files_scanned += 1
         for lineno, line in enumerate(text.splitlines(), 1):
             masked = None  # one masking pass per line, however many ids it holds
-            for start, end, mid in find_ids(line, matcher):
-                model = by_key.get(mid.lower() if ignore_case else mid)
+            matches = find_matches(line, matcher)
+            if partner_ids and any(kind in ("bd", "vx") for _, _, _, kind in matches):
+                matches = _resolve_partner(line, matches, plain_matcher, anthropic, ignore_case)
+            for start, end, mid, kind in matches:
+                if kind in ("bd", "vx"):
+                    model = partner_model(kind, mid, anthropic, ignore_case)
+                    note = PARTNER_NOTE
+                else:
+                    model = by_key.get(mid.lower() if ignore_case else mid)
+                    note = ""
                 if model is None:
                     # --ignore-case also folds a few non-ASCII look-alikes (long s, dotless i,
                     # dotted capital I) onto ASCII letters. Text spelled with one of them is
@@ -550,19 +626,21 @@ def scan_tree(root: Path, models: list[Model], today: dt.date,
                     replacement=model.replacement,
                     source_url=model.source_url,
                     provider=model.provider,
+                    note=note,
                 ))
-    result.findings.sort(key=lambda f: (f.shutdown_date, f.model_id, f.file, f.line))
+    result.findings.sort(key=lambda f: (f.shutdown_date, f.model_id, f.note, f.file, f.line))
     return result
 
 
 def summarise(result: ScanResult) -> list[dict]:
-    groups: dict[str, dict] = {}
+    # A listed spelling and a partner spelling of the same ID get separate rows.
+    groups: dict[tuple[str, str], dict] = {}
     for f in result.findings:
-        g = groups.setdefault(f.model_id, {
+        g = groups.setdefault((f.model_id, f.note), {
             "model_id": f.model_id, "shutdown_date": f.shutdown_date,
             "days_left": f.days_left, "status": f.status,
             "replacement": f.replacement, "occurrences": 0, "files": set(),
-            "provider": f.provider,
+            "provider": f.provider, "note": f.note,
         })
         g["occurrences"] += 1
         g["files"].add(f.file)
@@ -570,7 +648,7 @@ def summarise(result: ScanResult) -> list[dict]:
     for g in groups.values():
         g["files"] = len(g["files"])
         rows.append(g)
-    rows.sort(key=lambda g: (g["shutdown_date"], g["model_id"]))
+    rows.sort(key=lambda g: (g["shutdown_date"], g["model_id"], g["note"]))
     return rows
 
 
@@ -582,6 +660,14 @@ def not_scanned_total(result: ScanResult) -> int:
 
 def _sorted_counts(counter: dict[str, int]) -> dict[str, int]:
     return dict(sorted(counter.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def _json_row(row: dict) -> dict:
+    """A finding or summary row for report.json. The "note" key appears only on partner
+    spellings, so default reports keep exactly the keys they had before 1.3.0."""
+    if row.get("note") == "":
+        row = {k: v for k, v in row.items() if k != "note"}
+    return row
 
 
 def render_json(result: ScanResult, data_path: Path) -> str:
@@ -596,8 +682,8 @@ def render_json(result: ScanResult, data_path: Path) -> str:
         },
         "files_scanned": result.files_scanned,
         "finding_count": len(result.findings),
-        "summary": summarise(result),
-        "findings": [f.__dict__ for f in result.findings],
+        "summary": [_json_row(row) for row in summarise(result)],
+        "findings": [_json_row(f.__dict__) for f in result.findings],
         "not_scanned": {
             "files": not_scanned_total(result),
             "by_reason": _sorted_counts(result.not_scanned_reasons),
@@ -612,6 +698,13 @@ def render_json(result: ScanResult, data_path: Path) -> str:
 
 def _cell(text: str) -> str:
     return text.replace("|", "\\|").replace("`", "'").replace("\n", " ")
+
+
+def _model_cell(model_id: str, note: str) -> str:
+    cell = f"`{model_id}`"
+    if note:
+        cell += f" ({note})"
+    return cell
 
 
 def _not_scanned_md(result: ScanResult) -> list[str]:
@@ -649,6 +742,9 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
         out.append("  - unknown")
     out.append(f"- Provider filter: {result.provider_filter}")
     out.append(f"- Matching: {'case-insensitive (--ignore-case)' if result.ignore_case else 'case-sensitive'}")
+    if result.partner_ids:
+        out.append("- Partner platform spellings: matched (--partner-ids). Rows marked "
+                   f"\"{PARTNER_NOTE}\" are not the provider's own date.")
     out.append(f"- Date used for days left: {result.today.isoformat()}")
     out.append(f"- Files scanned: {result.files_scanned}")
     out.append(f"- Files not scanned: {not_scanned_total(result)} (see Not scanned)")
@@ -664,7 +760,7 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
         out.append("|---|---|---|---|---|---|---|---|")
         for g in summary:
             out.append(
-                f"| `{g['model_id']}` | {g['provider']} | {g['shutdown_date']} | {g['days_left']} | {g['status']} | "
+                f"| {_model_cell(g['model_id'], g['note'])} | {g['provider']} | {g['shutdown_date']} | {g['days_left']} | {g['status']} | "
                 f"{_cell(g['replacement'])} | {g['occurrences']} | {g['files']} |"
             )
         out.append("")
@@ -674,7 +770,7 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
         out.append("|---|---|---|---|---|---|---|---|")
         for f in result.findings:
             out.append(
-                f"| `{_cell(f.file)}` | {f.line} | `{f.model_id}` | {f.provider} | {f.shutdown_date} | "
+                f"| `{_cell(f.file)}` | {f.line} | {_model_cell(f.model_id, f.note)} | {f.provider} | {f.shutdown_date} | "
                 f"{f.days_left} | {_cell(f.replacement)} | `{_cell(f.snippet)}` |"
             )
         out.append("")
@@ -697,6 +793,10 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
                    "failing them. The dates are for the Gemini API, not Vertex AI.")
     out.append("- Dates are for the provider's own API. Partner platforms (Amazon Bedrock, Vertex AI) "
                "set their own schedules, and their ID spellings are mostly not matched.")
+    if result.partner_ids:
+        out.append("- With --partner-ids, Bedrock spellings (anthropic.<id>-v1:0, with an optional region "
+                   "prefix or inside an ARN) and Vertex AI spellings (<id>@<YYYYMMDD>) of Anthropic IDs "
+                   f"are matched. Each is marked \"{PARTNER_NOTE}\". Check the platform's own schedule.")
     out.append("- Deployment names and aliases are not detected.")
     out.append("- This tool does not test your code. Run your own tests after any change.\n")
     return "\n".join(out)
@@ -721,6 +821,10 @@ def main(argv: list[str] | None = None) -> int:
                              "(default: all)")
     parser.add_argument("--ignore-case", action="store_true",
                         help="match IDs regardless of letter case (default: case-sensitive)")
+    parser.add_argument("--partner-ids", action="store_true",
+                        help="also match Amazon Bedrock (anthropic.<id>-v1:0) and Vertex AI (<id>@<date>) "
+                             "spellings of Anthropic IDs. The partner sets its own retirement date, so "
+                             "these findings are marked. Default: off.")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -739,7 +843,8 @@ def main(argv: list[str] | None = None) -> int:
                 raise ToolError(f"the data file has no model IDs for provider {args.provider}")
         today = parse_today(args.today)
         out_dir = Path(args.out_dir).expanduser().resolve()
-        result = scan_tree(root, models, today, out_dir=out_dir, ignore_case=args.ignore_case)
+        result = scan_tree(root, models, today, out_dir=out_dir, ignore_case=args.ignore_case,
+                           partner_ids=args.partner_ids)
         result.provider_filter = args.provider
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "report.md").write_text(render_markdown(result, data_path), encoding="utf-8")

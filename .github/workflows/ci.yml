@@ -41,3 +41,56 @@ jobs:
             echo "expected exit 1" && exit 1
           fi
           test -f scan-report/report.md
+
+  # Runs the composite action from this checkout (uses: ./) on two samples. The clean
+  # sample must pass. The retiring sample must fail, and the job checks that outcome itself.
+  action:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Create samples
+        run: |
+          mkdir -p samples/clean samples/retiring
+          printf 'client.chat(model="some-current-model")\n' > samples/clean/app.py
+          printf 'client.chat(model="gpt-4o-mini")\n' > samples/retiring/old.py
+      - name: Action on a clean sample (must pass)
+        id: clean
+        uses: ./
+        with:
+          path: samples/clean
+          out-dir: clean-report
+      - name: Check the clean sample reported no findings
+        env:
+          FINDINGS: ${{ steps.clean.outputs.findings }}
+          REPORT: ${{ steps.clean.outputs.report-path }}
+        run: |
+          if [ "$FINDINGS" != "0" ]; then
+            echo "expected findings=0 on the clean sample, got: ${FINDINGS:-none}"
+            exit 1
+          fi
+          test -f "$REPORT"
+          test -f clean-report/report.md
+      - name: Action on a retiring sample (must fail)
+        id: retiring
+        continue-on-error: true
+        uses: ./
+        with:
+          path: samples/retiring
+          out-dir: retiring-report
+      - name: Check the retiring sample failed with a finding
+        env:
+          OUTCOME: ${{ steps.retiring.outcome }}
+          FINDINGS: ${{ steps.retiring.outputs.findings }}
+        run: |
+          if [ "$OUTCOME" != "failure" ]; then
+            echo "expected the action to fail on the retiring sample, outcome was: $OUTCOME"
+            exit 1
+          fi
+          # Exactly one planted ID. Anything else, an empty or non-numeric value included, fails.
+          if [ "$FINDINGS" != "1" ]; then
+            echo "expected findings=1 on the retiring sample, got: ${FINDINGS:-none}"
+            exit 1
+          fi
+          test -f retiring-report/report.md
+          grep -q "gpt-4o-mini" retiring-report/report.md
+          echo "retiring sample: $FINDINGS finding(s), as expected"

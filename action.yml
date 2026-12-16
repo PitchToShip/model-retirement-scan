@@ -1,0 +1,161 @@
+name: Model retirement scan
+description: >-
+  Find model IDs in a repository that OpenAI, Anthropic or Google has scheduled for
+  retirement. Offline, standard-library Python. Writes a Markdown report to the job summary.
+author: PitchToShip
+branding:
+  icon: search
+  color: orange
+
+inputs:
+  path:
+    description: Directory to scan, relative to the workspace (or absolute). The action's own folder must not be inside it.
+    required: false
+    default: "."
+  fail-within:
+    description: Fail only for findings due within this many days, or already retired. Empty fails on any finding.
+    required: false
+    default: ""
+  provider:
+    description: "Only search this provider's IDs: openai, anthropic, google or all."
+    required: false
+    default: "all"
+  ignore-case:
+    description: "true to match IDs regardless of letter case. Default: false."
+    required: false
+    default: "false"
+  out-dir:
+    description: Directory for report.md and report.json, relative to the workspace (or absolute).
+    required: false
+    default: "model-retirement-report"
+
+outputs:
+  findings:
+    description: Number of findings in the scan (all of them, also when fail-within is set).
+    value: ${{ steps.scan.outputs.findings }}
+  report-path:
+    description: Path of the Markdown report (report.md in out-dir).
+    value: ${{ steps.scan.outputs.report-path }}
+
+runs:
+  using: composite
+  steps:
+    - id: scan
+      shell: bash
+      # Inputs reach the script only through env, never through ${{ }} in the script text.
+      env:
+        ACTION_PATH: ${{ github.action_path }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FAIL_WITHIN: ${{ inputs.fail-within }}
+        INPUT_PROVIDER: ${{ inputs.provider }}
+        INPUT_IGNORE_CASE: ${{ inputs.ignore-case }}
+        INPUT_OUT_DIR: ${{ inputs.out-dir }}
+      run: |
+        # GitHub runs this step as "bash -e -o pipefail". The scanner's exit status is kept
+        # with "|| RC=$?", so a finding (exit 1) does not stop the script before the outputs
+        # and the job summary are written.
+        set -uo pipefail
+
+        WS="${GITHUB_WORKSPACE:-$PWD}"
+        cd "$WS" || exit 2
+
+        # A line break in an input could add lines to GITHUB_OUTPUT or to the step log
+        # (workflow commands). Refuse it, and do not print the value.
+        for NAME in INPUT_PATH INPUT_FAIL_WITHIN INPUT_PROVIDER INPUT_IGNORE_CASE INPUT_OUT_DIR; do
+          case "${!NAME:-}" in
+            *$'\n'*|*$'\r'*)
+              echo "::error::input ${NAME#INPUT_} must not contain a line break"
+              exit 2 ;;
+          esac
+        done
+
+        : "${INPUT_PATH:=.}"
+        : "${INPUT_PROVIDER:=all}"
+        : "${INPUT_OUT_DIR:=model-retirement-report}"
+        IGNORE_CASE="$(printf '%s' "${INPUT_IGNORE_CASE:-false}" | tr '[:upper:]' '[:lower:]')"
+        case "$IGNORE_CASE" in
+          true|false) ;;
+          *) echo "::error::ignore-case must be true or false, got: ${INPUT_IGNORE_CASE}"; exit 2 ;;
+        esac
+
+        case "$INPUT_PATH" in
+          /*) TARGET="$INPUT_PATH" ;;
+          *) TARGET="$WS/$INPUT_PATH" ;;
+        esac
+        if [ ! -d "$TARGET" ]; then
+          echo "::error::path is not a directory: ${INPUT_PATH}"
+          exit 2
+        fi
+        TARGET="$(cd "$TARGET" && pwd -P)" || { echo "::error::cannot open path: ${INPUT_PATH}"; exit 2; }
+        ACTION_DIR="$(cd "${ACTION_PATH:-}" && pwd -P)" || ACTION_DIR=""
+        if [ -z "$ACTION_DIR" ] || [ ! -f "$ACTION_DIR/scan.py" ]; then
+          echo "::error::cannot find the action's own folder"
+          exit 2
+        fi
+        # Never scan the action's own files: refuse when they sit inside the scanned tree.
+        # Each parent of the action's folder is compared with path by file identity (-ef),
+        # so another letter case on a case-insensitive disk, or a link, does not get past it.
+        INSIDE=false
+        case "$ACTION_DIR/" in
+          "${TARGET%/}/"*) INSIDE=true ;;
+        esac
+        DIR="$ACTION_DIR"
+        while [ "$INSIDE" = false ]; do
+          if [ "$DIR" -ef "$TARGET" ]; then INSIDE=true; fi
+          if [ "$DIR" = "/" ] || [ -z "$DIR" ]; then break; fi
+          DIR="$(dirname "$DIR")"
+        done
+        if [ "$INSIDE" = true ]; then
+          echo "::error::the action's own folder is inside path (${INPUT_PATH}). Scan a subfolder, or check the action out outside the scanned folder."
+          exit 2
+        fi
+
+        case "$INPUT_OUT_DIR" in
+          /*) OUT="$INPUT_OUT_DIR" ;;
+          *) OUT="$WS/$INPUT_OUT_DIR" ;;
+        esac
+
+        PY="$(command -v python3)" || { echo "::error::python3 was not found on the runner"; exit 2; }
+
+        # The --name=value form keeps a value that starts with a dash from being read as an option.
+        ARGS=("$TARGET" "--out-dir=$OUT" "--provider=$INPUT_PROVIDER")
+        if [ -n "${INPUT_FAIL_WITHIN:-}" ]; then
+          ARGS+=("--fail-within=$INPUT_FAIL_WITHIN")
+        fi
+        if [ "$IGNORE_CASE" = "true" ]; then
+          ARGS+=(--ignore-case)
+        fi
+
+        REPORT="$OUT/report.md"
+        JSON="$OUT/report.json"
+        # Remove an earlier run's report so a scan that fails cannot publish stale results.
+        rm -f "$REPORT" "$JSON"
+
+        RC=0
+        "$PY" "$ACTION_DIR/scan.py" "${ARGS[@]}" || RC=$?
+
+        if [ -f "$JSON" ] && [ -f "$REPORT" ]; then
+          # -I: do not put the scanned folder (the working directory) on sys.path.
+          COUNT="$("$PY" -I -c 'import json, sys; print(json.load(open(sys.argv[1], encoding="utf-8"))["finding_count"])' "$JSON")" || COUNT=""
+          if [ -n "${GITHUB_OUTPUT:-}" ]; then
+            printf 'findings=%s\nreport-path=%s\n' "$COUNT" "$REPORT" >> "$GITHUB_OUTPUT"
+          fi
+          if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            LIMIT=900000
+            SIZE="$(wc -c < "$REPORT" | tr -d ' ')"
+            if [ "$SIZE" -gt "$LIMIT" ]; then
+              head -c "$LIMIT" "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+              printf '\n\n_The report is longer than the job summary limit. The full report is %s in the workspace._\n' "$INPUT_OUT_DIR" >> "$GITHUB_STEP_SUMMARY"
+            else
+              cat "$REPORT" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          fi
+        elif [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+          printf '## Model retirement scan\n\nThe scan did not finish. See the step log.\n' >> "$GITHUB_STEP_SUMMARY"
+        fi
+
+        case "$RC" in
+          0) exit 0 ;;
+          1) echo "::error::model retirement scan found model IDs that need attention (see the job summary)"; exit 1 ;;
+          *) echo "::error::model retirement scan failed (exit ${RC})"; exit 2 ;;
+        esac

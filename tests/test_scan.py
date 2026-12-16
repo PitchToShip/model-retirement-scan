@@ -6,6 +6,9 @@ import datetime as dt
 import io
 import json
 import os
+import re
+import shutil
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -1132,7 +1135,7 @@ class ReviewRegressionTests(unittest.TestCase):
         scan_lines = [ln for ln in readme.splitlines() if "scan.py" in ln or ln.startswith("- `--")]
         flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", "\n".join(scan_lines)))
         self.assertEqual(flags, {"--today", "--data", "--out-dir", "--fail-within",
-                                 "--provider", "--ignore-case"})
+                                 "--provider", "--ignore-case", "--partner-ids"})
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.assertEqual(scan.main(["--help"]), 0)
@@ -1802,6 +1805,450 @@ class ReportCaveatTests(unittest.TestCase):
                     "gemini-embedding-2-preview", "gemini-omni-1.1-flash"):
             self.assertIn(f"`{mid}`", readme)
             self.assertIn(mid, ids)
+
+
+PARTNER_NOTE_TEXT = "partner platform spelling: the partner sets its own retirement date"
+
+
+def partner_findings(text, partner=True, ignore_case=False, name="app.py"):
+    """Scan one file of `text` with the real data and return (model_id, note, snippet)."""
+    with tempfile.TemporaryDirectory() as td:
+        write(Path(td) / name, text)
+        r = scan.scan_tree(Path(td), real_models(), D("2026-12-16"),
+                           ignore_case=ignore_case, partner_ids=partner)
+    return [(f.model_id, f.note, f.snippet) for f in r.findings]
+
+
+class PartnerIdTests(unittest.TestCase):
+    """--partner-ids: Bedrock and Vertex AI spellings of Anthropic IDs."""
+
+    def test_bedrock_plain_spelling(self):
+        got = partner_findings('model = "anthropic.claude-3-haiku-20240307-v1:0"\n')
+        self.assertEqual([(m, n) for m, n, _ in got], [("claude-3-haiku-20240307", PARTNER_NOTE_TEXT)])
+
+    def test_bedrock_region_prefixes(self):
+        for prefix in ("us.", "eu.", "apac.", "global.", "jp.", "au.", "us-gov."):
+            got = partner_findings(f'm = "{prefix}anthropic.claude-3-5-haiku-20241022-v1:0"\n')
+            self.assertEqual([m for m, _, _ in got], ["claude-3-5-haiku-20241022"], prefix)
+            self.assertEqual(got[0][1], PARTNER_NOTE_TEXT, prefix)
+
+    def test_bedrock_inside_arns(self):
+        arns = [
+            "arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.anthropic.claude-3-haiku-20240307-v1:0",
+            "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0",
+        ]
+        for arn in arns:
+            got = partner_findings(f'profile_arn = "{arn}"\n')
+            self.assertEqual([m for m, _, _ in got], ["claude-3-haiku-20240307"], arn)
+
+    def test_vertex_spelling(self):
+        got = partner_findings('model = "claude-3-haiku@20240307"\n')
+        self.assertEqual([(m, n) for m, n, _ in got], [("claude-3-haiku-20240307", PARTNER_NOTE_TEXT)])
+
+    def test_vertex_undated_alias_with_a_listed_date(self):
+        # claude-opus-4-5@20251101 is the dated ID 20251101 of the alias claude-opus-4-5.
+        got = partner_findings('m = "claude-opus-4-5@20251101"\n')
+        self.assertEqual([(m, n) for m, n, _ in got], [("claude-opus-4-5-20251101", PARTNER_NOTE_TEXT)])
+
+    def test_vertex_undated_alias_with_an_unlisted_date_maps_to_the_alias(self):
+        got = partner_findings('m = "claude-opus-4-5@20990101"\n')
+        self.assertEqual([(m, n) for m, n, _ in got], [("claude-opus-4-5", PARTNER_NOTE_TEXT)])
+
+    def test_flag_is_off_by_default(self):
+        text = ('a = "anthropic.claude-3-haiku-20240307-v1:0"\n'
+                'b = "claude-3-haiku@20240307"\n'
+                'c = "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-3-haiku-20240307-v1:0"\n')
+        self.assertEqual(partner_findings(text, partner=False), [])
+        models = real_models()
+        default = scan.build_matcher(models)
+        self.assertEqual(scan.find_ids('x = "anthropic.claude-3-haiku-20240307-v1:0"', default), [])
+        # The default run keeps the old behaviour: the undated alias before a Vertex date is
+        # still reported as the alias, with no note.
+        self.assertEqual(
+            [(m, n) for m, n, _ in partner_findings('m = "claude-opus-4-5@20251101"\n', partner=False)],
+            [("claude-opus-4-5", "")])
+
+    def test_flag_off_cli_report_has_no_partner_text(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            write(base / "repo" / "app.py", 'a = "anthropic.claude-3-haiku-20240307-v1:0"\n')
+            out = base / "out"
+            code, _, _ = run_cli(str(base / "repo"), "--today", "2026-12-16", "--out-dir", str(out))
+            self.assertEqual(code, 0)
+            md = (out / "report.md").read_text(encoding="utf-8")
+            js = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertNotIn("partner platform spelling", md)
+        self.assertNotIn("--partner-ids", md)
+        self.assertEqual(js["finding_count"], 0)
+
+    def test_non_listed_partner_spellings_are_not_reported(self):
+        text = ('a = "anthropic.claude-9-future-v1:0"\n'
+                'b = "claude-9-future@20240307"\n'
+                'c = "anthropic.claude-3-haiku-20249999-v1:0"\n'
+                'd = "eu.anthropic.claude-7-sonnet-20250101-v1:0"\n')
+        self.assertEqual(partner_findings(text, partner=True), [])
+
+    def test_plain_ids_are_unchanged_with_the_flag(self):
+        got = partner_findings('a = "gpt-4o"\nb = "claude-3-haiku-20240307"\n', partner=True)
+        self.assertEqual(sorted((m, n) for m, n, _ in got),
+                         sorted([("gpt-4o", ""), ("claude-3-haiku-20240307", "")]))
+
+    def test_partner_spelling_with_ignore_case(self):
+        got = partner_findings('m = "ANTHROPIC.CLAUDE-3-HAIKU-20240307-V1:0"\n', ignore_case=True)
+        self.assertEqual([(m, n) for m, n, _ in got], [("claude-3-haiku-20240307", PARTNER_NOTE_TEXT)])
+
+    def test_reports_mark_partner_findings(self):
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            write(base / "repo" / "app.py",
+                  'a = "anthropic.claude-3-haiku-20240307-v1:0"\nb = "gpt-4o"\n')
+            out = base / "out"
+            run_cli(str(base / "repo"), "--today", "2026-12-16", "--out-dir", str(out), "--partner-ids")
+            md = (out / "report.md").read_text(encoding="utf-8")
+            js = json.loads((out / "report.json").read_text(encoding="utf-8"))
+        self.assertIn(f"`claude-3-haiku-20240307` ({PARTNER_NOTE_TEXT})", md)
+        self.assertIn("Partner platform spellings: matched (--partner-ids)", md)
+        self.assertIn("`gpt-4o`", md)
+        partner = [f for f in js["findings"] if f["model_id"] == "claude-3-haiku-20240307"]
+        plain = [f for f in js["findings"] if f["model_id"] == "gpt-4o"]
+        self.assertEqual(partner[0]["note"], PARTNER_NOTE_TEXT)
+        self.assertNotIn("note", plain[0])
+        self.assertTrue(any(row.get("note") == PARTNER_NOTE_TEXT for row in js["summary"]))
+
+    def test_flag_never_hides_a_default_finding(self):
+        # A partner-shaped token that names no listed Anthropic ID is read as a default run
+        # reads it, so the flag only ever adds findings.
+        lines = [
+            'x = "gpt-4o@20240307"',
+            'x = "gemini-2.0-flash@20250101"',
+            'x = "foo.gpt-4o@20240307"',
+            'x = "x.claude-opus-4-5@20251101"',
+            'x = "claude-opus-4-5@latest"',
+            'model = "o1@20240307"',
+            'x = "claude-2.1@20231121"',
+            'x = "anthropic.gpt-4o-v1:0" y = "gpt-4o"',
+            'a = "gpt-4o@20240307" b = "anthropic.claude-3-haiku-20240307-v1:0" c = "gpt-4o-mini"',
+            'x = "claude-3-haiku-20240307@20240307"',
+        ]
+        for line in lines:
+            for ignore_case in (False, True):
+                off = partner_findings(line + "\n", partner=False, ignore_case=ignore_case)
+                on = partner_findings(line + "\n", partner=True, ignore_case=ignore_case)
+                self.assertGreaterEqual(len(on), len(off), line)
+                self.assertTrue(off or line.startswith('x = "anthropic.'), line)
+        got = partner_findings('x = "gpt-4o@20240307"\n')
+        self.assertEqual([(m, n) for m, n, _ in got], [("gpt-4o", "")])
+        got = partner_findings('x = "foo.gpt-4o@20240307"\n')
+        self.assertEqual([(m, n) for m, n, _ in got], [("gpt-4o", "")])
+        # An unlisted partner spelling next to a listed one: both are read correctly.
+        got = partner_findings('a = "gpt-4o@20240307" b = "anthropic.claude-3-haiku-20240307-v1:0"\n')
+        self.assertEqual(sorted((m, n) for m, n, _ in got),
+                         sorted([("gpt-4o", ""), ("claude-3-haiku-20240307", PARTNER_NOTE_TEXT)]))
+
+    def test_default_and_flag_runs_agree_on_a_mixed_tree(self):
+        # Every (file, line) a default run reports is still reported with the flag.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            shutil.copy(ROOT / "README.md", base / "README.md")
+            shutil.copy(ROOT / "CHANGELOG.md", base / "CHANGELOG.md")
+            write(base / "extra.py", 'a = "gpt-4o@20240307"\nb = "gemini-2.0-flash@20250101"\n')
+            off = scan.scan_tree(base, real_models(), D("2026-12-16"))
+            on = scan.scan_tree(base, real_models(), D("2026-12-16"), partner_ids=True)
+        self.assertTrue(off.findings)
+        count = lambda r: {k: sum(1 for f in r.findings if (f.file, f.line) == k)
+                           for k in {(f.file, f.line) for f in r.findings}}
+        off_n, on_n = count(off), count(on)
+        for key, n in off_n.items():
+            self.assertGreaterEqual(on_n.get(key, 0), n, key)
+        self.assertTrue(all(f.note == "" for f in off.findings))
+
+    def test_partner_snippet_masks_secrets(self):
+        got = partner_findings('api_key="sk-abcdefghijklmnop1234" model="anthropic.claude-3-haiku-20240307-v1:0"\n')
+        self.assertEqual(len(got), 1)
+        self.assertNotIn("abcdefghijklmnop1234", got[0][2])
+
+    def test_long_unbroken_partner_lines_finish(self):
+        text = ("anthropic." * 3000) + "\n" + ("x@" * 3000) + "\n" + ("eu.anthropic.a-" * 1000) + "\n"
+        self.assertEqual(partner_findings(text, partner=True), [])
+
+
+ACTION_YML = ROOT / "action.yml"
+CI_YML = ROOT / ".github" / "workflows" / "ci.yml"
+
+
+def action_run_script():
+    """The text of the composite step's run block, dedented to column 0."""
+    lines = ACTION_YML.read_text(encoding="utf-8").splitlines()
+    start = lines.index("      run: |") + 1
+    indent = len(lines[start]) - len(lines[start].lstrip(" "))
+    out = []
+    for line in lines[start:]:
+        if line.strip() and (len(line) - len(line.lstrip(" "))) < indent:
+            break
+        out.append(line[indent:] if line.strip() else "")
+    return "\n".join(out) + "\n"
+
+
+class ActionTests(unittest.TestCase):
+    def action_text(self):
+        return ACTION_YML.read_text(encoding="utf-8")
+
+    def test_action_declares_the_inputs_with_defaults(self):
+        text = self.action_text()
+        for name, default in [("path", '"."'), ("fail-within", '""'), ("provider", '"all"'),
+                              ("ignore-case", '"false"'), ("out-dir", '"model-retirement-report"')]:
+            self.assertRegex(text, rf"\n  {re.escape(name)}:\n(?:    .*\n)*?    default: {re.escape(default)}\n", name)
+        self.assertIn("using: composite", text)
+        self.assertIn("findings:", text)
+        self.assertIn("report-path:", text)
+
+    def test_readme_lists_every_action_input_and_output(self):
+        text = self.action_text()
+        inputs = re.findall(r"^  ([a-z-]+):$", text.split("\ninputs:\n", 1)[1].split("\noutputs:\n", 1)[0], re.M)
+        outputs = re.findall(r"^  ([a-z-]+):$", text.split("\noutputs:\n", 1)[1].split("\nruns:\n", 1)[0], re.M)
+        self.assertEqual(inputs, ["path", "fail-within", "provider", "ignore-case", "out-dir"])
+        self.assertEqual(outputs, ["findings", "report-path"])
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for name in inputs + outputs:
+            self.assertIn(f"| `{name}` |", readme, name)
+        # Every input is passed to the step through env, and only there.
+        env_block = text.split("      env:\n", 1)[1].split("      run: |", 1)[0]
+        for name in inputs:
+            self.assertEqual(text.count("${{ inputs." + name + " }}"), 1, name)
+            self.assertIn("${{ inputs." + name + " }}", env_block, name)
+        # The only other expressions: the action path and the two output values.
+        self.assertEqual(len(re.findall(r"\$\{\{ [a-z]", text)), len(inputs) + 3)
+
+    def test_inputs_never_reach_the_script_text(self):
+        script = action_run_script()
+        self.assertIn("python3", script)
+        self.assertNotIn("${{", script)
+        env_block = self.action_text().split("      env:\n", 1)[1].split("      run: |", 1)[0]
+        self.assertIn("ACTION_PATH: ${{ github.action_path }}", env_block)
+        self.assertIn("INPUT_FAIL_WITHIN: ${{ inputs.fail-within }}", env_block)
+
+    def test_yaml_files_parse(self):
+        ruby = shutil.which("ruby")
+        if not ruby:
+            self.skipTest("ruby is not installed; cannot parse YAML")
+        for path in (ACTION_YML, CI_YML):
+            proc = subprocess.run([ruby, "-ryaml", "-e", "YAML.load_file(ARGV[0])", str(path)],
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 0, proc.stderr)
+
+    def test_ci_runs_the_action_on_clean_and_retiring_samples(self):
+        text = CI_YML.read_text(encoding="utf-8")
+        self.assertIn("  action:\n", text)
+        self.assertIn("uses: ./", text)
+        self.assertIn("continue-on-error: true", text)
+        self.assertIn("steps.retiring.outcome", text)
+        # The checks compare the count exactly, so an empty or non-numeric value fails.
+        self.assertIn('if [ "$FINDINGS" != "1" ]; then', text)
+        self.assertIn('if [ "$FINDINGS" != "0" ]; then', text)
+        self.assertNotIn("-lt 1", text)
+        self.assertIn("samples/clean", text)
+        self.assertIn("samples/retiring", text)
+
+    # The flags the GitHub runner uses for "shell: bash". With -e, a command that exits
+    # non-zero stops the script, so the tests must run the step the same way.
+    RUNNER_BASH = ["bash", "--noprofile", "--norc", "-e", "-o", "pipefail"]
+
+    def run_script(self, workspace, path, fail_within="", out_dir="report", provider="all",
+                   ignore_case="false", action_path=None, script_dir=None):
+        script_dir = Path(script_dir or workspace)
+        for name in ("gh-output.txt", "gh-summary.md"):
+            (script_dir / name).write_text("", encoding="utf-8")
+        env = {
+            "PATH": os.environ.get("PATH", ""),
+            "GITHUB_WORKSPACE": str(workspace),
+            "ACTION_PATH": str(action_path or ROOT),
+            "GITHUB_OUTPUT": str(script_dir / "gh-output.txt"),
+            "GITHUB_STEP_SUMMARY": str(script_dir / "gh-summary.md"),
+            "INPUT_PATH": path,
+            "INPUT_FAIL_WITHIN": fail_within,
+            "INPUT_PROVIDER": provider,
+            "INPUT_IGNORE_CASE": ignore_case,
+            "INPUT_OUT_DIR": out_dir,
+        }
+        script = script_dir / "action-step.sh"
+        script.write_text(action_run_script(), encoding="utf-8")
+        proc = subprocess.run(self.RUNNER_BASH + [str(script)], env=env, cwd=str(workspace),
+                              capture_output=True, text=True)
+        return proc
+
+    def test_a_finding_still_writes_outputs_and_summary_under_errexit(self):
+        # Regression: the runner's "bash -e" stopped the script at the scanner's exit 1,
+        # before the outputs and the job summary were written.
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            write(ws / "retiring" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+            proc = self.run_script(ws, "retiring", out_dir="rep", script_dir=side)
+            self.assertEqual(proc.returncode, 1, proc.stdout + proc.stderr)
+            outputs = (Path(side) / "gh-output.txt").read_text(encoding="utf-8")
+            self.assertEqual(outputs, f"findings=1\nreport-path={ws}/rep/report.md\n")
+            self.assertIn("gpt-4o-mini", (Path(side) / "gh-summary.md").read_text(encoding="utf-8"))
+            self.assertIn("::error::model retirement scan found", proc.stdout)
+
+    def test_hostile_inputs_are_data_not_commands(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            write(ws / "retiring" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+            write(ws / "my dir" / "sub" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+            write(ws / "-dash" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+            write(ws / "glob[ab]*" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+            cases = [
+                # (path, fail-within, provider, out-dir, expected exit)
+                ("my dir/sub", "", "all", "out dir/with space", 1),
+                ("-dash", "", "all", "-out", 1),
+                ("glob[ab]*", "", "all", "rep", 1),
+                ("; echo pwned > pwned", "", "all", "rep", 2),
+                ("$(touch pwned)`touch pwned`", "", "all", "rep", 2),
+                ("retiring", "", "all; id", "rep", 2),
+                ("retiring", "", "all; touch pwned", "rep", 2),
+                ("retiring", "abc", "all", "rep", 2),
+                ("retiring", "$(touch pwned)", "all", "rep", 2),
+                ("retiring", "-5", "all", "rep", 2),
+                ("retiring", "--partner-ids", "all", "rep", 2),
+                ("retiring", "", "--data=/dev/null", "rep", 2),
+                ("retiring", "", "all", "rep$(touch pwned)", 1),
+                ("retiring", "0", "all", "rep", 0),
+            ]
+            for path, fail_within, provider, out_dir, expected in cases:
+                label = repr((path, fail_within, provider, out_dir))
+                proc = self.run_script(ws, path, fail_within=fail_within, provider=provider,
+                                       out_dir=out_dir, script_dir=side)
+                self.assertEqual(proc.returncode, expected, label + proc.stdout + proc.stderr)
+                outputs = (Path(side) / "gh-output.txt").read_text(encoding="utf-8")
+                if expected == 2:
+                    self.assertEqual(outputs, "", label)
+                else:
+                    self.assertEqual(outputs.count("\n"), 2, label)
+                    self.assertTrue(outputs.startswith("findings=1\nreport-path=/"), label)
+                    self.assertTrue((ws / out_dir / "report.md").is_file(), label)
+                self.assertNotIn("uid=", proc.stdout + proc.stderr, label)
+            self.assertFalse(list(ws.rglob("pwned")), "an input was run as a command")
+
+    def test_line_breaks_in_inputs_are_refused(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            write(ws / "retiring" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+            for kwargs in ({"out_dir": "rep\nfindings=999"}, {"ignore_case": "x\n::add-mask::abc"},
+                           {"provider": "all\r"}, {"fail_within": "1\n::error::x"}):
+                proc = self.run_script(ws, "retiring", script_dir=side, **kwargs)
+                self.assertEqual(proc.returncode, 2, repr(kwargs) + proc.stdout + proc.stderr)
+                self.assertIn("must not contain a line break", proc.stdout)
+                self.assertNotIn("add-mask", proc.stdout)
+                self.assertEqual((Path(side) / "gh-output.txt").read_text(encoding="utf-8"), "")
+            proc = self.run_script(ws, "retiring\n", script_dir=side)
+            self.assertEqual(proc.returncode, 2)
+
+    def test_ignore_case_input_is_validated(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            write(ws / "src" / "app.py", 'client.chat(model="GPT-4O-MINI")\n')
+            self.assertEqual(self.run_script(ws, "src", ignore_case="false", script_dir=side).returncode, 0)
+            self.assertEqual(self.run_script(ws, "src", ignore_case="TRUE", script_dir=side).returncode, 1)
+            self.assertEqual(self.run_script(ws, "src", ignore_case="yes", script_dir=side).returncode, 2)
+
+    def test_self_folder_check_sees_through_links_and_letter_case(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            paths = [str(ROOT), str(ROOT.parent), "/"]
+            try:
+                (ws / "link").symlink_to(ROOT.parent, target_is_directory=True)
+                paths += ["link", f"link/{ROOT.name}/tests/.."]
+            except OSError:
+                pass
+            # On a case-insensitive disk, the same folder under another letter case.
+            other = ROOT.parent / ROOT.name.swapcase()
+            if other != ROOT and other.exists() and other.samefile(ROOT):
+                paths.append(str(other))
+            for path in paths:
+                proc = self.run_script(ws, path, out_dir="rep", script_dir=side)
+                self.assertEqual(proc.returncode, 2, path + proc.stdout + proc.stderr)
+                self.assertIn("own folder is inside path", proc.stdout, path)
+                self.assertFalse((ws / "rep" / "report.md").exists(), path)
+
+    def test_missing_action_folder_is_an_error(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            write(ws / "src" / "app.py", "x = 1\n")
+            for action_path in (str(ws / "nope"), str(ws / "src")):
+                proc = self.run_script(ws, "src", action_path=action_path, script_dir=side)
+                self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+                self.assertIn("cannot find the action's own folder", proc.stdout)
+
+    def test_a_failed_scan_removes_the_earlier_report(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td, tempfile.TemporaryDirectory() as side:
+            ws = Path(td)
+            write(ws / "src" / "app.py", 'client.chat(model="gpt-4o-mini")\n')
+            self.assertEqual(self.run_script(ws, "src", out_dir="rep", script_dir=side).returncode, 1)
+            self.assertTrue((ws / "rep" / "report.md").is_file())
+            proc = self.run_script(ws, "src", out_dir="rep", provider="nope", script_dir=side)
+            self.assertEqual(proc.returncode, 2)
+            self.assertFalse((ws / "rep" / "report.md").exists())
+            self.assertIn("did not finish", (Path(side) / "gh-summary.md").read_text(encoding="utf-8"))
+
+    def test_action_passes_a_clean_sample_and_fails_a_retiring_one(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            write(ws / "clean" / "app.py", 'client.chat(model="some-current-model")\n')
+            write(ws / "retiring" / "old.py", 'client.chat(model="gpt-4o-mini")\n')
+
+            clean = self.run_script(ws, "clean", out_dir="clean-report")
+            self.assertEqual(clean.returncode, 0, clean.stdout + clean.stderr)
+            self.assertIn("findings=0", (ws / "gh-output.txt").read_text(encoding="utf-8"))
+
+            bad = self.run_script(ws, "retiring", out_dir="bad-report")
+            self.assertEqual(bad.returncode, 1, bad.stdout + bad.stderr)
+            outputs = (ws / "gh-output.txt").read_text(encoding="utf-8")
+            self.assertIn("findings=1", outputs)
+            self.assertIn("report-path=", outputs)
+            summary = (ws / "gh-summary.md").read_text(encoding="utf-8")
+            self.assertIn("# Model retirement scan", summary)
+            self.assertIn("gpt-4o-mini", summary)
+
+    def test_fail_within_passes_when_nothing_is_due_soon(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        with tempfile.TemporaryDirectory() as td:
+            ws = Path(td)
+            write(ws / "old" / "app.py", 'client.chat(model="gpt-4o-mini")\n')
+            proc = self.run_script(ws, "old", fail_within="0", out_dir="gate")
+            # gpt-4o-mini is not due within 0 days, so the gate passes, but the finding is still counted.
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertIn("findings=1", (ws / "gh-output.txt").read_text(encoding="utf-8"))
+
+    def test_action_refuses_to_scan_its_own_folder(self):
+        if not shutil.which("bash"):
+            self.skipTest("bash is not installed")
+        # The action folder is the workspace, so path "." contains it. Nothing is written.
+        with tempfile.TemporaryDirectory() as td:
+            proc = subprocess.run(self.RUNNER_BASH + ["-c", action_run_script()], cwd=str(ROOT),
+                                  env={"PATH": os.environ.get("PATH", ""),
+                                       "GITHUB_WORKSPACE": str(ROOT),
+                                       "ACTION_PATH": str(ROOT),
+                                       "INPUT_PATH": ".", "INPUT_OUT_DIR": td},
+                                  capture_output=True, text=True)
+            self.assertEqual(proc.returncode, 2, proc.stdout + proc.stderr)
+            self.assertIn("own folder is inside path", proc.stdout + proc.stderr)
+            self.assertFalse((Path(td) / "report.md").exists())
 
 
 if __name__ == "__main__":
