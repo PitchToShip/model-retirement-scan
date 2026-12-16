@@ -176,12 +176,23 @@ class CallResult:
         }
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Redirects are not followed: urllib would resend the request headers, API key
+    included, to whatever host the redirect names. A 3xx comes back as an HTTP error."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def default_transport(method: str, url: str, headers: dict, body: bytes, timeout: float):
     """The only network code in this module. Returns (status, headers, body) for any HTTP
     status, including errors; raises TransportError for network failures and timeouts."""
     req = urllib.request.Request(url, data=body, headers=headers, method=method)
     try:
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
+        with _OPENER.open(req, timeout=timeout) as resp:
             return resp.status, {k.lower(): v for k, v in resp.headers.items()}, resp.read()
     except urllib.error.HTTPError as e:
         try:

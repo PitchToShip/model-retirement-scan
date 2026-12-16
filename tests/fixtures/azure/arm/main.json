@@ -1,0 +1,64 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "accountName": { "type": "string", "defaultValue": "acct-arm" },
+    "modelName": { "type": "string", "defaultValue": "gpt-4o" },
+    "modelVersion": { "type": "string", "defaultValue": "2024-05-13" },
+    "deployments": {
+      "type": "array",
+      "defaultValue": [
+        {
+          "name": "config-one",
+          "model": { "format": "OpenAI", "name": "gpt-4o", "version": "2024-08-06" },
+          "sku": { "name": "Standard", "capacity": 1 }
+        }
+      ]
+    }
+  },
+  "variables": {
+    "deploymentName": "[concat(parameters('accountName'), '/gpt4o')]"
+  },
+  "resources": [
+    {
+      "type": "Microsoft.CognitiveServices/accounts",
+      "apiVersion": "2024-10-01",
+      "name": "[parameters('accountName')]",
+      "location": "eastus",
+      "kind": "OpenAI",
+      "sku": { "name": "S0" },
+      "properties": {},
+      "resources": [
+        {
+          "type": "deployments",
+          "apiVersion": "2024-10-01",
+          "name": "[concat(parameters('accountName'), '/gpt4o')]",
+          "properties": {
+            "model": {
+              "format": "OpenAI",
+              "name": "[parameters('modelName')]",
+              "version": "[parameters('modelVersion')]"
+            },
+            "versionUpgradeOption": "OnceNewDefaultVersionAvailable"
+          },
+          "sku": { "name": "Standard", "capacity": 10 }
+        }
+      ]
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2024-10-01",
+      "name": "acct-arm/legacy",
+      "properties": {
+        "model": { "format": "OpenAI", "name": "gpt-4o", "version": "2024-11-20" },
+        "scaleSettings": { "scaleType": "Manual", "capacity": 2 }
+      }
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2024-10-01",
+      "name": "acct-arm/unpinned",
+      "properties": { "model": { "format": "OpenAI", "name": "gpt-4.1" } }
+    }
+  ]
+}

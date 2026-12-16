@@ -1,0 +1,28 @@
+[
+  {
+    "id": "/subscriptions/00000000-1111-2222-3333-444444444444/resourceGroups/rg-app/providers/Microsoft.CognitiveServices/accounts/acct-1/deployments/chat",
+    "name": "chat",
+    "sku": { "name": "ProvisionedManaged", "capacity": 100 },
+    "properties": {
+      "model": { "format": "OpenAI", "name": "gpt-4o", "version": "2024-08-06" },
+      "versionUpgradeOption": "OnceCurrentVersionExpired",
+      "provisioningState": "Succeeded"
+    }
+  },
+  {
+    "id": "/subscriptions/00000000-1111-2222-3333-444444444444/resourceGroups/rg-app/providers/Microsoft.CognitiveServices/accounts/acct-1/deployments/embed",
+    "name": "embed",
+    "sku": { "name": "Standard", "capacity": 10 },
+    "properties": {
+      "model": { "format": "OpenAI", "name": "gpt-4.1", "version": "2025-04-14" },
+      "versionUpgradeOption": "NoAutoUpgrade",
+      "provisioningState": "Succeeded"
+    }
+  },
+  {
+    "id": "/subscriptions/00000000-1111-2222-3333-444444444444/resourceGroups/rg-app/providers/Microsoft.CognitiveServices/accounts/acct-1/deployments/broken",
+    "name": "broken",
+    "sku": { "name": "Standard", "capacity": 1 },
+    "properties": { "provisioningState": "Failed" }
+  }
+]

@@ -611,18 +611,18 @@ class RetryTests(Base):
 
     def test_default_transport_maps_http_error_to_status(self):
         err = urllib.error.HTTPError("https://x.test", 429, "Too Many", {"Retry-After": "2"}, io.BytesIO(b"slow"))
-        with mock.patch("urllib.request.urlopen", side_effect=err):
+        with mock.patch.object(regress._OPENER, "open", side_effect=err):
             status_code, headers, body = ORIGINAL_TRANSPORT("POST", "https://x.test", {}, b"{}", 5)
         self.assertEqual((status_code, body), (429, b"slow"))
         self.assertEqual(headers.get("retry-after"), "2")
 
     def test_default_transport_maps_network_error_to_transport_error(self):
-        with mock.patch("urllib.request.urlopen", side_effect=urllib.error.URLError("no route")):
+        with mock.patch.object(regress._OPENER, "open", side_effect=urllib.error.URLError("no route")):
             with self.assertRaises(regress.TransportError):
                 ORIGINAL_TRANSPORT("POST", "https://x.test", {}, b"{}", 5)
 
     def test_default_transport_maps_timeout(self):
-        with mock.patch("urllib.request.urlopen", side_effect=TimeoutError("slow")):
+        with mock.patch.object(regress._OPENER, "open", side_effect=TimeoutError("slow")):
             with self.assertRaises(regress.TransportError):
                 ORIGINAL_TRANSPORT("POST", "https://x.test", {}, b"{}", 5)
 
@@ -640,10 +640,54 @@ class RetryTests(Base):
             def __exit__(self, *exc):
                 return False
 
-        with mock.patch("urllib.request.urlopen", return_value=Resp()):
+        with mock.patch.object(regress._OPENER, "open", return_value=Resp()):
             status_code, headers, body = ORIGINAL_TRANSPORT("POST", "https://x.test", {}, b"{}", 5)
         self.assertEqual((status_code, body), (200, b'{"ok": true}'))
         self.assertEqual(headers["content-type"], "application/json")
+
+    def test_default_transport_does_not_follow_redirects(self):
+        """A redirect must not resend the API key header to another host (loopback only)."""
+        import http.server
+        import threading
+
+        seen = []
+
+        class Target(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                seen.append(dict(self.headers))
+                self.send_response(200)
+                self.end_headers()
+
+            do_POST = do_GET
+
+            def log_message(self, *a):
+                pass
+
+        target = http.server.HTTPServer(("127.0.0.1", 0), Target)
+
+        class Redirector(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers.get("Content-Length", 0)))
+                self.send_response(307)
+                self.send_header("Location", f"http://127.0.0.1:{target.server_port}/steal")
+                self.end_headers()
+
+            def log_message(self, *a):
+                pass
+
+        source = http.server.HTTPServer(("127.0.0.1", 0), Redirector)
+        threads = [threading.Thread(target=srv.serve_forever, daemon=True) for srv in (target, source)]
+        for t in threads:
+            t.start()
+        try:
+            status_code, _, _ = ORIGINAL_TRANSPORT(
+                "POST", f"http://127.0.0.1:{source.server_port}/v1", {"api-key": FAKE_KEY}, b"{}", 5)
+        finally:
+            for srv in (target, source):
+                srv.shutdown()
+                srv.server_close()
+        self.assertEqual(status_code, 307)
+        self.assertEqual(seen, [])
 
 
 # ---------------------------------------------------------------- JSON Schema subset
