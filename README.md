@@ -284,7 +284,9 @@ python3 migkit.py report --scan FILE [--azure FILE] [--regression FILE] [--out-d
 ```
 
 Exit codes: `0` success (or PASS, for `compare`), `1` a finding, a failed gate or FAIL,
-`2` error. `report` exits only with `0` or `2`.
+`2` error. `report` exits only with `0` or `2`. `azure-iac` and `azure-inventory` exit `2`
+when a file could not be read and nothing gated was found, so a CI gate never passes on
+a file it did not read.
 
 ### Azure deployments in Bicep, ARM and Terraform (`azure-iac`)
 
@@ -296,7 +298,9 @@ Files read:
 
 - Bicep: `*.bicep`, `*.bicepparam`.
 - Terraform: `*.tf`, `*.tfvars`, `*.tf.json`, `*.tfvars.json`.
-- JSON: `*.json`, `*.jsonc` (ARM templates and parameter files, and other JSON).
+- JSON: `*.json`, `*.jsonc`: ARM templates and ARM/azd parameter files. Other JSON files
+  (package.json, app settings) give no deployment records; `scan.py` still reports model
+  IDs found in them.
 - YAML: `*.yaml`, `*.yml`, including the azd `ai.yaml` file. A YAML file is reported only
   when it names a model that is in the Azure data, so workflow and compose files do not add
   noise.
@@ -362,9 +366,16 @@ The other outlooks, for records that match `retiring` or `fine-tuned`, are:
 
 - Batch: "Batch: not auto-upgraded. Deploy the replacement side by side and resubmit jobs."
 - Standard with `NoAutoUpgrade`: "NoAutoUpgrade is set: the deployment stops working at retirement."
-- Standard: "Standard: Azure upgrades it automatically at retirement, so behaviour changes without a code change. Test the replacement before the date."
+- Standard, with a replacement named in Microsoft's schedule: "Standard: Azure upgrades it automatically at retirement, so behaviour changes without a code change. Test the replacement before the date."
+- Standard, with no replacement named: "Standard: Microsoft upgrades Standard types automatically at retirement, but its schedule names no replacement for this version yet. Re-check the schedule before the date and test whatever it names."
 - Developer and other types: "Check this deployment type's upgrade rules on the lifecycle page."
-- Unknown type: "Deployment type unknown: check whether it is Provisioned."
+- Unknown type: "Deployment type unknown: check whether it is Provisioned." Retiring records whose
+  type could not be resolved (for example, an SKU passed in from another module) also get
+  `type_unknown: true` and their own section, "Deployment type unknown (check whether
+  Provisioned)", right after "Needs manual migration".
+
+Every string written to the Azure reports has subscription IDs (`/subscriptions/<redacted>`)
+and GUIDs (`<guid>`) removed, and free text goes through the same secret masks as `scan.py`.
 
 Line numbers in JSON and YAML files are best effort. A record can have `line` set to `null`.
 

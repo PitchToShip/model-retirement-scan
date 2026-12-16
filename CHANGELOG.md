@@ -13,6 +13,9 @@
 - `examples/prompts.example.jsonl` and `examples/prices.example.json`: a sample prompt set and a prices template with zero values.
 - Provider API calls do not follow HTTP redirects.
 - `compare` prints an exact McNemar test on the paired pass and fail results. It is informational and does not change the PASS or FAIL result.
+- `azure-iac` and `azure-inventory` exit 2 when a file could not be read and nothing gated was found, so a CI gate does not pass on an unread file. Subscription IDs and GUIDs are redacted from every report string. Deployments whose type could not be resolved are listed under "Deployment type unknown (check whether Provisioned)".
+- `compare` treats every transport failure as a per-prompt error with the key removed; unexpected failures exit 2 without a traceback. The judge verdict is read from the first JSON object that holds a valid verdict, and conflicting verdicts are an error.
+- JSON Schema `pattern` uses ASCII character classes and `$` means end of string.
 - README: new Migration kit section, the intro mentions the kit, and the deployment-name limitation points to `azure-iac` and `azure-inventory`.
 
 ## 1.3.0

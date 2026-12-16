@@ -19,6 +19,8 @@ import threading
 import time
 import unittest
 import urllib.error
+import urllib.parse
+import urllib.request
 from pathlib import Path
 from unittest import mock
 
@@ -30,6 +32,8 @@ import regress  # noqa: E402
 import scan  # noqa: E402
 
 ORIGINAL_TRANSPORT = regress.default_transport  # the real function, before setUp patches it
+ORIGINAL_OPEN = regress._OPENER.open  # the real opener's method, before setUp patches it
+import http.client  # noqa: E402
 
 FIXTURES = HERE / "fixtures" / "regress"
 FAKE_KEY = "sk-test-FAKEKEY1234567890abcdef"
@@ -110,9 +114,26 @@ class Base(unittest.TestCase):
         env = mock.patch.dict(os.environ, FAKE_ENV, clear=True)
         env.start()
         self.addCleanup(env.stop)
-        net = mock.patch.object(regress, "default_transport", new=_no_network)
+        self.network_attempts = []
+
+        def guarded(*args, **kwargs):
+            self.network_attempts.append(args)
+            return _no_network(*args, **kwargs)
+
+        net = mock.patch.object(regress, "default_transport", new=guarded)
         net.start()
         self.addCleanup(net.stop)
+        self.addCleanup(lambda: self.assertEqual(self.network_attempts, [], "a test reached the network"))
+        def guarded_open(req, *args, **kwargs):
+            url = req.full_url if isinstance(req, urllib.request.Request) else str(req)
+            if urllib.parse.urlsplit(url).hostname in ("127.0.0.1", "localhost"):
+                return ORIGINAL_OPEN(req, *args, **kwargs)  # loopback test servers only
+            self.network_attempts.append(url)
+            raise AssertionError("a test tried a real network call")
+
+        opener = mock.patch.object(regress._OPENER, "open", new=guarded_open)
+        opener.start()
+        self.addCleanup(opener.stop)
         sleeps = mock.patch.object(regress, "_sleep", new=lambda seconds: None)
         sleeps.start()
         self.addCleanup(sleeps.stop)
@@ -505,7 +526,7 @@ class ResponseParsingTests(Base):
     def test_non_json_success_body(self):
         self.use_transport(fixed((200, {}, b"<html>proxy page</html>")))
         r = regress.make_adapter("openai:gpt-4.1").call(prompt())
-        self.assertEqual(r.error, "response is not JSON")
+        self.assertTrue(r.error.startswith("response is not JSON"))
 
     def test_anthropic_content_missing(self):
         self.use_transport(fixed(ok({"type": "message"})))
@@ -1884,11 +1905,13 @@ class PairedSummaryTests(Base):
         self.assertEqual(paired["p_value"], 1.0)
         self.assertEqual(paired["method"], "exact McNemar (two-sided binomial on discordant pairs)")
 
-    def test_no_checks_uses_prompt_outcome_for_new_side(self):
-        entries = [self._entry("fail", []), self._entry("pass", [])]
+    def test_no_check_prompts_are_excluded_and_counted(self):
+        entries = [self._entry("fail", []), self._entry("pass", []),
+                   self._entry("fail", [{"name": "m", "passed_old": True, "passed_new": False, "detail": ""}])]
         paired = regress._paired(entries)
+        self.assertEqual(paired["excluded_no_checks"], 2)
         self.assertEqual(paired["old_pass_new_fail"], 1)
-        self.assertEqual(paired["both_pass"], 1)
+        self.assertEqual(paired["both_pass"] + paired["both_fail"] + paired["old_fail_new_pass"], 0)
 
     def test_no_discordant_pairs_gives_null_p(self):
         paired = regress._paired([self._entry("pass", []), self._entry("pass", [])])
@@ -1896,13 +1919,16 @@ class PairedSummaryTests(Base):
         self.assertIsNone(paired["p_value"])
 
     def test_end_to_end_paired_in_json_and_markdown_without_changing_result(self):
-        prompts = self.prompts_file()
+        # Every prompt has a per-prompt check, so all three count in the paired test.
+        lines = [json.dumps({"id": f"p{i}", "prompt": f"Q{i}", "checks": {"must_contain": ["answer"]}})
+                 for i in range(1, 4)]
+        prompts = self.write("paired.jsonl", "\n".join(lines) + "\n")
         old = self.dir / "old.jsonl"
         new = self.dir / "new.jsonl"
         refusal = ok(openai_payload(None, refusal="I'm sorry, but I can't help with that."))
-        self.use_transport(FakeTransport(chat_handler({"Q1": "a", "Q2": "b", "Q3": "c"})))
+        self.use_transport(FakeTransport(chat_handler({"Q1": "answer 1", "Q2": "answer 2", "Q3": "answer 3"})))
         self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1", old))
-        self.use_transport(FakeTransport(chat_handler({"Q1": "a", "Q2": refusal, "Q3": "c"})))
+        self.use_transport(FakeTransport(chat_handler({"Q1": "answer 1", "Q2": refusal, "Q3": "answer 3"})))
         self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1-mini", new))
         out_dir = self.dir / "paired"
         rc, _, _ = self.run_quiet(regress.main_compare, [
@@ -1910,18 +1936,17 @@ class PairedSummaryTests(Base):
             "--out-dir", str(out_dir)])
         payload = json.loads((out_dir / "regression.json").read_text(encoding="utf-8"))
         paired = payload["summary"]["paired"]
-        # Q2: new output refuses, so the no-check prompt fails on new only (b=1); Q1 and Q3 pass on both.
-        self.assertEqual((paired["old_pass_new_fail"], paired["old_fail_new_pass"], paired["both_pass"], paired["both_fail"]),
-                         (1, 0, 2, 0))
+        # Q2: the new answer refuses, so it fails its must_contain check; Q1 and Q3 pass on both sides.
+        self.assertEqual((paired["old_pass_new_fail"], paired["old_fail_new_pass"], paired["both_pass"],
+                          paired["both_fail"], paired["excluded_no_checks"]), (1, 0, 2, 0, 0))
         self.assertEqual(paired["p_value"], 1.0)
+        self.assertEqual(paired["basis"], regress.PAIRED_BASIS)
         self.assertEqual(rc, 1)  # 2 of 3 is below the 0.95 threshold, as before
         md = (out_dir / "regression.md").read_text(encoding="utf-8")
-        self.assertIn("Paired test (exact McNemar): b=1, c=0, p=1", md)
+        self.assertIn("Paired test (exact McNemar): b=1, c=0, p=1. Basis: " + regress.PAIRED_BASIS + ".", md)
         self.assertIn("With few prompts, a high p-value means the difference may be noise; "
                       "it does not prove the models are the same.", md)
 
-
-# ---------------------------------------------------------------- guards that sit behind other checks
 
 class GuardTests(Base):
     """Each test removes one layer of defence and checks that the layer behind it holds."""
@@ -1975,6 +2000,285 @@ class GuardTests(Base):
         with self.assertRaisesRegex(scan.ToolError, "refusing to overwrite"):
             regress._write_capture(target, {"capture_version": 1, "model_spec": "openai:x"}, [], force=False)
         self.assertEqual(target.read_text(encoding="utf-8"), "keep\n")
+
+
+# ---------------------------------------------------------------- review fixes
+
+class ReviewFixTests(Base):
+    # 1. judge verdict selection
+    def test_verdict_skips_non_verdict_object(self):
+        text = 'Scores: {"criteria": {"accuracy": 2}}. Final: {"verdict": "worse", "reason": "x"}'
+        self.assertEqual(regress._parse_verdict(text), ("worse", "x", None))
+
+    def test_verdict_conflicting_objects_is_error(self):
+        verdict, _, error = regress._parse_verdict('{"verdict": "better"} then {"verdict": "worse"}')
+        self.assertIsNone(verdict)
+        self.assertIn("conflicting", error)
+
+    def test_verdict_repeated_same_is_accepted(self):
+        verdict, _, error = regress._parse_verdict('{"verdict": "equivalent", "reason": "a"} {"verdict": "equivalent"}')
+        self.assertEqual((verdict, error), ("equivalent", None))
+
+    def test_judge_non_verdict_object_before_worse_fails_prompt(self):
+        def handler(method, url, headers, body):
+            text = body["messages"][-1]["content"]
+            if "Reply with ONLY" in text:
+                return ok(openai_payload('Scores: {"criteria": {"accuracy": 2}}. Final: {"verdict": "worse", "reason": "x"}'))
+            return ok(openai_payload("answer"))
+        self.use_transport(FakeTransport(handler))
+        prompts = self.write("j.jsonl", json.dumps({"id": "p1", "prompt": "Q1"}) + "\n")
+        out = self.dir / "j-out"
+        rc, _, _ = self.run_quiet(regress.main_compare, [
+            "--prompts", str(prompts), "--old", "openai:gpt-4.1", "--new", "openai:gpt-4.1-mini",
+            "--judge", "openai:gpt-judge", "--out-dir", str(out), "--retries", "0"])
+        payload = json.loads((out / "regression.json").read_text(encoding="utf-8"))
+        self.assertEqual(payload["results"][0]["outcome"], "fail")
+        self.assertEqual(rc, 1)
+
+    def test_verdict_deep_nesting_does_not_raise(self):
+        text = '{"a":' * 3000 + "1" + "}" * 3000  # deep enough to raise RecursionError here
+        verdict, _, error = regress._parse_verdict(text)
+        self.assertIsNone(verdict)
+        self.assertIsNotNone(error)
+
+    def test_verdict_long_or_brace_heavy_reply_is_fast_error(self):
+        import time
+        started = time.perf_counter()
+        for text in ('{"a":' * 50000 + "1" + "}" * 50000, "{" * 5000 + '{"verdict": "worse"}'):
+            verdict, _, error = regress._parse_verdict(text)
+            self.assertIsNone(verdict)
+            self.assertIsNotNone(error)
+        self.assertLess(time.perf_counter() - started, 2.0)
+
+    def test_verdict_found_after_a_few_objects(self):
+        text = '{"x": 1} {"y": {"z": 2}} {"verdict": "better", "reason": "ok"}'
+        self.assertEqual(regress._parse_verdict(text)[0], "better")
+
+    # 6. deep JSON bodies
+    def test_deep_response_body_is_error_result(self):
+        self.use_transport(fixed((200, {}, ("[" * 100000).encode("utf-8"))))
+        r = regress.make_adapter("openai:gpt-4.1", retries=0).call(prompt())
+        self.assertIsNotNone(r.error)
+
+    def test_deep_json_check_fails_cleanly(self):
+        results = run_checks({"json": True}, "[" * 100000)
+        self.assertEqual(results[0][1], False)
+
+    # 5. Gemini empty bodies are shape errors, refusals need a refusal reason
+    def test_gemini_empty_body_is_shape_error(self):
+        self.use_transport(fixed(ok({})))
+        r = regress.make_adapter("gemini:gemini-2.5-flash").call(prompt())
+        self.assertTrue(r.error.startswith("unexpected response shape"))
+        self.assertFalse(r.refused)
+
+    def test_gemini_empty_candidates_without_block_is_shape_error(self):
+        self.use_transport(fixed(ok({"candidates": []})))
+        r = regress.make_adapter("gemini:gemini-2.5-flash").call(prompt())
+        self.assertTrue(r.error.startswith("unexpected response shape"))
+
+    def test_gemini_prompt_feedback_without_block_is_shape_error(self):
+        self.use_transport(fixed(ok({"promptFeedback": {"safetyRatings": []}})))
+        r = regress.make_adapter("gemini:gemini-2.5-flash").call(prompt())
+        self.assertTrue(r.error.startswith("unexpected response shape"))
+
+    def test_gemini_refusal_finish_reasons(self):
+        for reason in ("SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"):
+            with self.subTest(reason=reason):
+                self.use_transport(fixed(ok({"candidates": [{"content": {"parts": []}, "finishReason": reason}]})))
+                r = regress.make_adapter("gemini:gemini-2.5-flash").call(prompt())
+                self.assertTrue(r.refused)
+        self.use_transport(fixed(ok({"candidates": [{"content": {"parts": [{"text": "hi"}]}, "finishReason": "STOP"}]})))
+        self.assertFalse(regress.make_adapter("gemini:gemini-2.5-flash").call(prompt()).refused)
+
+    # 3. JSON Schema pattern dialect
+    def test_pattern_dollar_does_not_match_before_trailing_newline(self):
+        self.assertFalse(schema_check({"type": "string", "pattern": "^[a-z]+$"}, "abc\n")[0])
+        self.assertTrue(schema_check({"type": "string", "pattern": "^[a-z]+$"}, "abc")[0])
+
+    def test_pattern_digits_are_ascii_only(self):
+        self.assertFalse(schema_check({"type": "string", "pattern": r"^\d+$"}, "١٢")[0])
+        self.assertTrue(schema_check({"type": "string", "pattern": r"^\d+$"}, "12")[0])
+
+    def test_pattern_dollar_before_alternation_is_end_anchor(self):
+        self.assertFalse(schema_check({"type": "string", "pattern": "^a$|^b$"}, "a\n")[0])
+
+    def test_pattern_escaped_dollar_is_literal(self):
+        self.assertTrue(schema_check({"type": "string", "pattern": r"^cost\$$"}, "cost$")[0])
+
+    # 4. exceptions never carry the key and never escape as tracebacks
+    def test_transport_exception_becomes_error_result_without_key(self):
+        self.use_transport(FakeTransport(lambda *a: RuntimeError(f"boom {FAKE_KEY}")))
+        r = regress.make_adapter("openai:gpt-4.1", retries=0).call(prompt())
+        self.assertIsNotNone(r.error)
+        self.assertNotIn(FAKE_KEY, r.error)
+
+    def test_default_transport_maps_http_exception_to_transport_error(self):
+        class Resp:
+            status = 200
+            headers = {}
+
+            def read(self):
+                raise http.client.IncompleteRead(b"partial")
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *exc):
+                return False
+
+        with mock.patch.object(regress._OPENER, "open", return_value=Resp()):
+            with self.assertRaises(regress.TransportError):
+                ORIGINAL_TRANSPORT("POST", "https://x.test", {}, b"{}", 5)
+
+    def test_capture_unexpected_exception_exit_2_without_key(self):
+        prompts = self.prompts_file()
+        out = self.dir / "boom.jsonl"
+        with mock.patch.object(regress, "_run", side_effect=RuntimeError(f"internal {FAKE_KEY}")):
+            rc, stdout, stderr = self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1", out))
+        self.assertEqual(rc, 2)
+        self.assertNotIn(FAKE_KEY, stdout + stderr)
+        self.assertIn("RuntimeError", stderr)
+        self.assertFalse(out.exists())
+
+    def test_compare_unexpected_exception_exit_2_without_key(self):
+        prompts = self.prompts_file()
+        self.use_transport(fixed(ok(openai_payload("x"))))
+        with mock.patch.object(regress, "_run", side_effect=RuntimeError(f"internal {FAKE_KEY}")):
+            rc, stdout, stderr = self.run_quiet(regress.main_compare, [
+                "--prompts", str(prompts), "--old", "openai:gpt-4.1", "--new", "openai:gpt-4.1",
+                "--out-dir", str(self.dir / "boom")])
+        self.assertEqual(rc, 2)
+        self.assertNotIn(FAKE_KEY, stdout + stderr)
+        self.assertEqual(len(stderr.strip().splitlines()), 1)
+
+    # 10. BOM tolerance
+    def test_prompt_file_with_bom_loads(self):
+        path = self.dir / "bom.jsonl"
+        path.write_bytes(b"\xef\xbb\xbf" + json.dumps({"id": "p1", "prompt": "Q1"}).encode("utf-8") + b"\n")
+        self.assertEqual([p.id for p in regress.load_prompts(path).prompts], ["p1"])
+
+    def test_capture_file_with_bom_replays(self):
+        prompts = self.prompts_file(texts=("Q1",))
+        out = self.dir / "cap.jsonl"
+        self.use_transport(FakeTransport(chat_handler({"Q1": "a"})))
+        self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1", out))
+        out.write_bytes(b"\xef\xbb\xbf" + out.read_bytes())
+        self.assertEqual(regress.make_adapter(f"replay:{out}").call(regress.load_prompts(prompts).prompts[0]).output, "a")
+
+    # 11. key scrubbed from every vendor string in the result
+    def test_finish_reason_key_is_scrubbed(self):
+        self.use_transport(fixed(ok(openai_payload("x", finish=f"stop {FAKE_KEY}"))))
+        r = regress.make_adapter("openai:gpt-4.1").call(prompt())
+        self.assertNotIn(FAKE_KEY, r.finish_reason)
+
+    def test_large_error_body_with_key_is_hidden(self):
+        body = ("x " * 40000) + FAKE_KEY
+        self.use_transport(FakeTransport(lambda *a: status(400, body)))
+        r = regress.make_adapter("openai:gpt-4.1", retries=0).call(prompt())
+        self.assertNotIn(FAKE_KEY, r.error)
+
+    # 12. save targets checked before any call; forced writes are atomic
+    def test_compare_save_path_under_a_file_refused_before_calls(self):
+        blocker = self.write("blocker", "x")
+        transport = self.use_transport(fixed(ok(openai_payload("x"))))
+        prompts = self.prompts_file(texts=("Q1",))
+        rc, _, err = self.run_quiet(regress.main_compare, [
+            "--prompts", str(prompts), "--old", "openai:gpt-4.1", "--new", "openai:gpt-4.1",
+            "--save-old", str(blocker / "old.jsonl"), "--out-dir", str(self.dir / "r")])
+        self.assertEqual(rc, 2)
+        self.assertEqual(transport.calls, [])
+
+    def test_capture_out_under_a_file_refused_before_calls(self):
+        blocker = self.write("blocker2", "x")
+        transport = self.use_transport(fixed(ok(openai_payload("x"))))
+        prompts = self.prompts_file(texts=("Q1",))
+        rc, _, _ = self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1", blocker / "o.jsonl"))
+        self.assertEqual(rc, 2)
+        self.assertEqual(transport.calls, [])
+
+    def test_forced_write_keeps_old_capture_when_write_fails(self):
+        target = self.write("keep.jsonl", "old capture\n")
+        with self.assertRaises(Exception):
+            regress._write_capture(target, {"capture_version": 1, "model_spec": "openai:x"},
+                                   [{"id": "p1", "output": object()}], force=True)
+        self.assertEqual(target.read_text(encoding="utf-8"), "old capture\n")
+
+    # 13. a model part that looks like a key is refused
+    def test_model_part_that_is_a_key_is_refused(self):
+        for spec in (f"openai:{FAKE_KEY}", "gemini:AIza" + "S" * 35, "openai:abcdefgh0123456789ABCDEFGHIJKLMNOPQRST"):
+            with self.subTest(spec=spec):
+                with self.assertRaisesRegex(scan.ToolError, "looks like an API key"):
+                    regress.parse_spec(spec)
+                self.assertNotIn(FAKE_KEY, str(self._catch(spec)))
+
+    def _catch(self, spec):
+        try:
+            regress.parse_spec(spec)
+        except scan.ToolError as e:
+            return e
+        return None
+
+    def test_normal_model_names_are_not_refused(self):
+        for spec in ("openai:gpt-4.1-mini", "anthropic:claude-haiku-5-5", "azure:gpt41-dep-prod-eastus-2024-v2"):
+            regress.parse_spec(spec)
+
+    # 2. paired test basis and exclusions
+    def test_paired_basis_and_no_check_exclusion(self):
+        def entry(outcome, checks):
+            return {"outcome": outcome, "checks": checks, "old": {"error": None}, "new": {"error": None}}
+        entries = [
+            entry("fail", [{"passed_old": True, "passed_new": False}]),
+            entry("pass", []),
+            entry("fail", []),
+        ]
+        paired = regress._paired(entries)
+        self.assertEqual(paired["excluded_no_checks"], 2)
+        self.assertEqual((paired["old_pass_new_fail"], paired["both_pass"], paired["both_fail"]), (1, 0, 0))
+        self.assertEqual(paired["basis"], "per-prompt checks on each side; comparison checks (length, refusal, same-as-old, judge) are not included")
+
+    # 9. newlines from model or judge text cannot start new Markdown lines
+    def test_markdown_text_from_models_cannot_start_lines(self):
+        # A new-side error whose text holds line breaks: it appears in a list item of the report.
+        checked = self.write("checked2.jsonl", "\n".join([
+            json.dumps({"id": "p1", "prompt": "Q1"}),
+            json.dumps({"id": "p2", "prompt": "Q2"}),
+        ]) + "\n")
+        old = self.dir / "o2.jsonl"
+        new = self.dir / "n2.jsonl"
+        self.use_transport(FakeTransport(chat_handler({"Q1": "fine", "Q2": "fine"})))
+        self.run_quiet(regress.main_capture, chat_capture_args(checked, "openai:gpt-4.1", old))
+        self.use_transport(FakeTransport(chat_handler({"Q1": "fine", "Q2": status(500, "down\n## Pwned\n# Pwned2")})))
+        self.run_quiet(regress.main_capture, chat_capture_args(checked, "openai:gpt-4.1-mini", new))
+        out = self.dir / "md2"
+        self.use_transport(FakeTransport(_no_network))
+        rc, _, _ = self.run_quiet(regress.main_compare, [
+            "--prompts", str(checked), "--old", f"replay:{old}", "--new", f"replay:{new}", "--out-dir", str(out)])
+        md = (out / "regression.md").read_text(encoding="utf-8")
+        self.assertIn("New call failed: HTTP 500: down ## Pwned # Pwned2", md)
+        for line in md.splitlines():
+            self.assertFalse(line.startswith("## Pwned") or line.startswith("# Pwned2"), line)
+        self.assertEqual(rc, 1)
+
+    def test_judge_reason_with_newline_stays_on_one_line(self):
+        checked = self.write("jr.jsonl", "\n".join([
+            json.dumps({"id": "p1", "prompt": "Q1", "checks": {"must_contain": ["answer"]}}),
+        ]) + "\n")
+        old = self.dir / "jo.jsonl"
+        new = self.dir / "jn.jsonl"
+        self.use_transport(FakeTransport(chat_handler({"Q1": "answer one"})))
+        self.run_quiet(regress.main_capture, chat_capture_args(checked, "openai:gpt-4.1", old))
+        self.use_transport(FakeTransport(chat_handler({"Q1": "answer two"})))
+        self.run_quiet(regress.main_capture, chat_capture_args(checked, "openai:gpt-4.1-mini", new))
+        reason = "line one\n## Injected heading\n# Injected title"
+        self.use_transport(FakeTransport(lambda *a: ok(openai_payload(json.dumps({"verdict": "worse", "reason": reason})))))
+        out = self.dir / "jr-out"
+        rc, _, _ = self.run_quiet(regress.main_compare, [
+            "--prompts", str(checked), "--old", f"replay:{old}", "--new", f"replay:{new}",
+            "--judge", "openai:gpt-judge", "--out-dir", str(out)])
+        md = (out / "regression.md").read_text(encoding="utf-8")
+        self.assertNotIn("\n## Injected heading", md)
+        self.assertNotIn("\n# Injected title", md)
+        self.assertEqual(rc, 1)
 
 
 # ---------------------------------------------------------------- CLI and misc

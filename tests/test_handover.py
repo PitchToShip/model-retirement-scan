@@ -366,6 +366,37 @@ class TimelineTests(HandoverCase):
         row = next(r for r in payload["timeline"] if r["where"] == "infra/main.bicep:14")
         self.assertNotIn("(", row["notes"])
 
+    def _azure_variant(self, change):
+        doc = json.loads(AZ_IAC.read_text(encoding="utf-8"))
+        change(doc)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        path = Path(tmp.name) / "azure-report.json"
+        path.write_text(json.dumps(doc), encoding="utf-8")
+        return str(path)
+
+    def test_unknown_deployment_type_is_an_open_item(self):
+        def change(doc):
+            doc["deployments"][0]["deployment_type"] = "unknown"
+            doc["deployments"][0]["type_unknown"] = True
+        payload, _ = self.ok(azures=[self._azure_variant(change)])
+        kinds = [i["kind"] for i in payload["open_items"]]
+        self.assertIn("type-unknown", kinds)
+
+    def test_known_deployment_type_is_not_an_open_item(self):
+        def change(doc):
+            doc["deployments"][0]["deployment_type"] = "provisioned"
+            doc["deployments"][0]["type_unknown"] = False
+        payload, _ = self.ok(azures=[self._azure_variant(change)])
+        self.assertNotIn("type-unknown", [i["kind"] for i in payload["open_items"]])
+
+    def test_loop_without_configs_is_an_open_item(self):
+        def change(doc):
+            doc["deployments"][1]["match"] = "loop"
+            doc["summary"]["loop_without_configs"] = True
+        payload, _ = self.ok(azures=[self._azure_variant(change)])
+        self.assertIn("loop-inputs", [i["kind"] for i in payload["open_items"]])
+
     def test_source_matches_provider(self):
         payload, _ = self.ok(scans=[str(SCAN_FIX)])
         by_what = {r["what"]: r for r in payload["timeline"]}
@@ -780,6 +811,90 @@ class MigkitTests(HandoverCase):
         proc = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
         self.assertEqual(proc.returncode, 0, proc.stderr)
         self.assertEqual(proc.stdout.strip(), "False")
+
+
+class ReviewFixHandoverTests(HandoverCase):
+    def run_main(self, scan_path, out="out"):
+        out_dir = self.dir / out
+        code, _, err = run_handover(["--scan", scan_path, "--today", TODAY, "--out-dir", str(out_dir)])
+        return code, err, out_dir
+
+    # 7. a string where a list is expected is one item
+    def test_scan_source_urls_string_is_one_url(self):
+        def mutate(doc):
+            doc["data"]["source_urls"] = "https://x.example.test/a"
+        path = self.fixture(SCAN_FIX, mutate=mutate, name="scan_str_urls.json")
+        code, err, out_dir = self.run_main(path)
+        self.assertEqual(code, 0, err)
+        payload = json.loads((out_dir / "handover.json").read_text(encoding="utf-8"))
+        urls = [s["url"] for s in payload["sources"]]
+        self.assertIn("https://x.example.test/a", urls)
+        self.assertFalse(any(len(u) == 1 for u in urls), urls)
+
+    def test_scan_fetched_string_is_one_date(self):
+        def mutate(doc):
+            doc["data"]["fetched"] = "2026-12-01"
+        path = self.fixture(SCAN_FIX, mutate=mutate, name="scan_str_fetched.json")
+        code, err, out_dir = self.run_main(path)
+        self.assertEqual(code, 0, err)
+        text = (out_dir / "handover.json").read_text(encoding="utf-8")
+        self.assertIn("2026-12-01", text)
+
+    def test_azure_notes_resolution_string_is_one_note(self):
+        def mutate(doc):
+            doc["deployments"][0]["notes_resolution"] = "Check the lifecycle page"
+        path = self.fixture(AZ_INV, mutate=mutate, name="az_str_notes.json")
+        out_dir = self.dir / "az-out"
+        code, _, err = run_handover(["--azure", path, "--today", TODAY, "--out-dir", str(out_dir)])
+        self.assertEqual(code, 0, err)
+        text = (out_dir / "handover.json").read_text(encoding="utf-8")
+        self.assertIn("Check the lifecycle page", text)
+        self.assertNotIn("C; h; e", text)
+
+    # 8. NaN, Infinity and out-of-range numbers are rejected, naming the file
+    def _with_extra(self, literal: str) -> str:
+        doc = json.loads(SCAN_FIX.read_text(encoding="utf-8"))
+        text = json.dumps(doc, ensure_ascii=False)
+        assert text.endswith("}")
+        path = self.dir / "scan_extra.json"
+        path.write_text(text[:-1] + ', "extra": ' + literal + "}", encoding="utf-8")
+        return str(path)
+
+    def test_nan_in_input_is_rejected(self):
+        path = self._with_extra("NaN")
+        code, _, err = run_handover(["--scan", path, "--today", TODAY, "--out-dir", str(self.dir / "n")])
+        self.assertEqual(code, 2)
+        self.assertIn("scan_extra.json", err)
+
+    def test_infinity_in_input_is_rejected(self):
+        path = self._with_extra("Infinity")
+        code, _, err = run_handover(["--scan", path, "--today", TODAY, "--out-dir", str(self.dir / "i")])
+        self.assertEqual(code, 2)
+        self.assertIn("scan_extra.json", err)
+
+    def test_overflowing_float_literal_is_rejected(self):
+        path = self._with_extra("1e400")
+        code, _, err = run_handover(["--scan", path, "--today", TODAY, "--out-dir", str(self.dir / "f")])
+        self.assertEqual(code, 2)
+        self.assertIn("scan_extra.json", err)
+
+    def test_huge_integer_is_rejected(self):
+        path = self._with_extra("1" + "0" * 400)
+        code, _, err = run_handover(["--scan", path, "--today", TODAY, "--out-dir", str(self.dir / "h")])
+        self.assertEqual(code, 2)
+        self.assertIn("scan_extra.json", err)
+
+    # 9. control line breaks in model text cannot start Markdown lines
+    def test_carriage_return_and_line_separator_cannot_start_lines(self):
+        def mutate(doc):
+            doc["summary"][0]["replacement"] = "use x\r## Injected heading\u2028# Injected title"
+        path = self.fixture(SCAN_FIX, mutate=mutate, name="scan_ctrl.json")
+        code, err, out_dir = self.run_main(path, out="ctrl")
+        self.assertEqual(code, 0, err)
+        md = (out_dir / "handover.md").read_text(encoding="utf-8")
+        for line in md.splitlines():
+            self.assertFalse(line.startswith("## Injected"), line)
+            self.assertFalse(line.startswith("# Injected"), line)
 
 
 if __name__ == "__main__":

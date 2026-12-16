@@ -15,11 +15,13 @@ import argparse
 import concurrent.futures
 import datetime as dt
 import hashlib
+import http.client
 import json
 import math
 import os
 import re
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -198,10 +200,10 @@ def default_transport(method: str, url: str, headers: dict, body: bytes, timeout
     except urllib.error.HTTPError as e:
         try:
             data = e.read()
-        except OSError:
+        except (OSError, http.client.HTTPException):
             data = b""
         return e.code, {k.lower(): v for k, v in (e.headers or {}).items()}, data
-    except (urllib.error.URLError, OSError, ValueError) as e:
+    except (urllib.error.URLError, OSError, ValueError, http.client.HTTPException) as e:
         reason = getattr(e, "reason", e)
         raise TransportError(f"{type(reason).__name__} (network error or timeout)") from None
 
@@ -229,14 +231,16 @@ def _send(transport, method, url, headers, data, timeout, retries, sleep, key):
         retry_after = None
         try:
             status, resp_headers, resp_body = transport(method, url, headers, data, timeout)
-        except TransportError as e:
-            error = f"transport error: {_clean(str(e), key)}"
+        except Exception as e:  # any failure becomes an error result; the text is scrubbed
+            detail = str(e) if isinstance(e, TransportError) else f"{type(e).__name__}: {e}"
+            error = f"transport error: {_clean(detail, key)}"
         else:
             if 200 <= status < 300:
                 return resp_body, (time.perf_counter() - started) * 1000.0, None
             headers_lower = {str(k).lower(): v for k, v in (resp_headers or {}).items()}
             retry_after = headers_lower.get("retry-after")
-            text = (resp_body or b"")[:ERROR_BODY_SCAN_CHARS].decode("utf-8", errors="replace")
+            # The whole body is scrubbed before it is cut, so no key can straddle the cut.
+            text = (resp_body or b"").decode("utf-8", errors="replace")
             error = f"HTTP {status}: {_clean(text, key)[:ERROR_BODY_CHARS]}"
             if status not in RETRY_STATUSES:
                 return None, None, error
@@ -255,6 +259,20 @@ class ModelSpec:
     options: dict
 
 
+KEY_SHAPED_RE = re.compile(r"^(?:AIza[0-9A-Za-z_\-]{35}|[A-Za-z0-9_]{32,})$")
+
+
+def _looks_like_key(model: str) -> bool:
+    """A model name that is really a key: sk- keys, Google AIza keys, or 32+ characters of
+    letters, digits and underscores with both letters and digits. Hyphenated names are
+    not flagged, so deployment names such as gpt-4o-mini-prod stay valid."""
+    if scan.SECRET_VALUE_RE.search(model):
+        return True
+    return bool(KEY_SHAPED_RE.match(model)) and (
+        model.startswith("AIza") or (re.search(r"[0-9]", model) is not None
+                                     and re.search(r"[A-Za-z]", model) is not None))
+
+
 def parse_spec(text: str) -> ModelSpec:
     """provider:model[?opt=val&opt=val], or replay:<capture path>."""
     if not isinstance(text, str) or not text.strip():
@@ -269,6 +287,9 @@ def parse_spec(text: str) -> ModelSpec:
     provider, colon, model = head.partition(":")
     if not colon or not provider or not model:
         raise ToolError(f"model spec must look like provider:model, got {_show(head)}")
+    if _looks_like_key(model):
+        raise ToolError("the model part of the spec looks like an API key; "
+                        "keys go in environment variables")
     if provider not in LIVE_PROVIDERS:
         raise ToolError(f"unknown provider {_show(provider)}; use one of: "
                         f"{', '.join(LIVE_PROVIDERS)}, or replay:<capture file>")
@@ -447,14 +468,16 @@ class LiveAdapter:
             return CallResult(error=error)
         try:
             data = _loads(raw.decode("utf-8"))
-        except (UnicodeDecodeError, ValueError):
-            return CallResult(error="response is not JSON")
+        except (UnicodeDecodeError, ValueError, RecursionError):
+            return CallResult(error="response is not JSON (or nested too deeply)")
         try:
             result = self._parse(data)
         except _Shape as e:
             return CallResult(error=f"unexpected response shape: {e}")
         result.latency_ms = round(latency, 1)
         result.output = _scrub(result.output, self._key)
+        if result.finish_reason is not None:
+            result.finish_reason = _scrub(result.finish_reason, self._key)
         return result
 
 
@@ -504,6 +527,9 @@ def _parse_anthropic(data) -> CallResult:
     )
 
 
+GEMINI_REFUSAL_FINISH = frozenset({"SAFETY", "PROHIBITED_CONTENT", "BLOCKLIST", "SPII", "RECITATION"})
+
+
 def _parse_gemini(data) -> CallResult:
     if not isinstance(data, dict):
         raise _Shape("body is not an object")
@@ -515,12 +541,14 @@ def _parse_gemini(data) -> CallResult:
     if candidate_tokens is not None or thought_tokens is not None:
         output_tokens = (candidate_tokens or 0) + (thought_tokens or 0)
     block = _opt_str(_dict(data.get("promptFeedback")).get("blockReason"))
-    candidates = data.get("candidates")
-    if block or not isinstance(candidates, list) or not candidates:
+    if block:
         return CallResult(
-            output="", refused=True, finish_reason=f"blocked: {block}" if block else None,
+            output="", refused=True, finish_reason=f"blocked: {block}",
             input_tokens=input_tokens, output_tokens=output_tokens,
         )
+    candidates = data.get("candidates")
+    if not isinstance(candidates, list) or not candidates:
+        raise _Shape("no candidates and no blockReason")
     candidate = candidates[0]
     if not isinstance(candidate, dict):
         raise _Shape("candidate is not an object")
@@ -531,7 +559,7 @@ def _parse_gemini(data) -> CallResult:
              if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)]
     finish = _opt_str(candidate.get("finishReason"))
     return CallResult(
-        output="".join(texts), refused=finish == "SAFETY", finish_reason=finish,
+        output="".join(texts), refused=finish in GEMINI_REFUSAL_FINISH, finish_reason=finish,
         input_tokens=input_tokens, output_tokens=output_tokens,
     )
 
@@ -550,7 +578,7 @@ def _read_capture(path: Path) -> tuple[dict, dict]:
     except OSError as e:
         raise ToolError(f"cannot read capture file {path}: {e.strerror or e}")
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ToolError(f"capture file {path.name} is not UTF-8")
     header = None
@@ -756,7 +784,7 @@ def load_prompts(path) -> PromptSet:
     except OSError as e:
         raise ToolError(f"cannot read prompt file {p}: {e.strerror or e}")
     try:
-        text = raw.decode("utf-8")
+        text = raw.decode("utf-8-sig")
     except UnicodeDecodeError:
         raise ToolError(f"prompt file {p.name} is not UTF-8")
     prompts: list[Prompt] = []
@@ -829,7 +857,7 @@ def _check_support(schema, where: str) -> None:
             if not isinstance(value, str):
                 raise _Unsupported(f"pattern at {where} must be a string")
             try:
-                re.compile(value)
+                schema_regex(value)
             except re.error as e:
                 raise _Unsupported(f"invalid pattern at {where}: {e}")
         elif key in _INT_KEYWORDS:
@@ -848,6 +876,47 @@ def schema_support_error(schema) -> str | None:
     except _Unsupported as e:
         return str(e)
     return None
+
+
+def schema_regex(pattern: str) -> re.Pattern:
+    """The pattern dialect for the JSON Schema "pattern" keyword: Python re with ASCII
+    classes (\\d is 0-9 only). A "$" that ends the pattern or comes before ")" or "|" is
+    an end-of-string anchor: it does not match before a trailing newline, as Python's "$"
+    does. Escaped "\\$" and "$" inside a character class are left alone."""
+    out: list[str] = []
+    i, in_class = 0, False
+    while i < len(pattern):
+        ch = pattern[i]
+        if ch == "\\" and i + 1 < len(pattern):
+            out.append(pattern[i:i + 2])
+            i += 2
+            continue
+        if in_class:
+            if ch == "]":
+                in_class = False
+            out.append(ch)
+            i += 1
+            continue
+        if ch == "[":
+            in_class = True
+            out.append(ch)
+            i += 1
+            if i < len(pattern) and pattern[i] == "^":
+                out.append("^")
+                i += 1
+            if i < len(pattern) and pattern[i] == "]":
+                out.append("]")
+                i += 1
+            continue
+        if ch == "$":
+            nxt = pattern[i + 1] if i + 1 < len(pattern) else ""
+            if nxt in ("", ")", "|"):
+                out.append("\\Z")
+                i += 1
+                continue
+        out.append(ch)
+        i += 1
+    return re.compile("".join(out), re.ASCII)
 
 
 def _is_type(v, name: str) -> bool:
@@ -913,7 +982,7 @@ def validate(instance, schema: dict, where: str = "$") -> list[str]:
             errors.append(f"{where}: shorter than minLength {schema['minLength']}")
         if "maxLength" in schema and len(instance) > schema["maxLength"]:
             errors.append(f"{where}: longer than maxLength {schema['maxLength']}")
-        if "pattern" in schema and not re.search(schema["pattern"], instance):
+        if "pattern" in schema and not schema_regex(schema["pattern"]).search(instance):
             errors.append(f"{where}: does not match pattern")
     if _is_number(instance):
         if "minimum" in schema and instance < schema["minimum"]:
@@ -974,6 +1043,8 @@ def _parse_json(output: str):
         text = match.group(1).strip()
     try:
         return _loads(text), fenced, None
+    except RecursionError:
+        return None, fenced, "not valid JSON (nested too deeply)"
     except ValueError as e:
         return None, fenced, f"not valid JSON ({e})"
 
@@ -1095,25 +1166,45 @@ def _refusal_compare(old: CallResult, new: CallResult) -> tuple:
     return True, "both refuse" if new_refuses else "neither refuses"
 
 
+# A judge is asked for one short JSON object. Longer replies, or replies with many braces,
+# are errors: reading every brace of a large or deeply nested reply would take minutes.
+JUDGE_REPLY_MAX_CHARS = 20000
+JUDGE_MAX_OBJECTS = 200
+
+
 def _parse_verdict(text: str) -> tuple:
-    """(verdict, reason, error) from the first JSON object in the judge's reply."""
+    """(verdict, reason, error). Every JSON object in the reply is read; an object counts
+    only when its "verdict" is one of VERDICTS. Several valid verdicts that disagree are
+    an error, so a stray object cannot decide the result."""
+    found: list[dict] = []
+    invalid = None
+    if len(text) > JUDGE_REPLY_MAX_CHARS:
+        return None, None, f"judge reply longer than {JUDGE_REPLY_MAX_CHARS} characters"
+    attempts = 0
     idx = text.find("{")
-    obj = None
-    while idx != -1 and obj is None:
+    while idx != -1:
+        attempts += 1
+        if attempts > JUDGE_MAX_OBJECTS:
+            return None, None, "judge reply has too many JSON objects"
         try:
             candidate, _ = _JSON_DECODER.raw_decode(text, idx)
-        except ValueError:
+        except (ValueError, RecursionError):
             candidate = None
-        if isinstance(candidate, dict):
-            obj = candidate
+        if isinstance(candidate, dict) and "verdict" in candidate:
+            if candidate["verdict"] in VERDICTS:
+                found.append(candidate)
+            elif invalid is None:
+                invalid = candidate["verdict"]
         idx = text.find("{", idx + 1)
-    if obj is None:
-        return None, None, "no JSON object in judge reply"
-    verdict = obj.get("verdict")
-    if verdict not in VERDICTS:
-        return None, None, f"unexpected verdict {_short(str(verdict), 40)}"
-    reason = obj.get("reason")
-    return verdict, (reason if isinstance(reason, str) else ""), None
+    if not found:
+        if invalid is not None:
+            return None, None, f"unexpected verdict {_short(str(invalid), 40)}"
+        return None, None, "no JSON object with a verdict in judge reply"
+    verdicts = {f["verdict"] for f in found}
+    if len(verdicts) > 1:
+        return None, None, "conflicting verdicts in judge reply"
+    reason = found[0].get("reason")
+    return found[0]["verdict"], (reason if isinstance(reason, str) else ""), None
 
 
 def _judge_prompt(prompt: Prompt, old_out: str, new_out: str) -> Prompt:
@@ -1252,7 +1343,7 @@ def _token_totals(results: list[CallResult]) -> dict:
 def load_prices(path) -> dict:
     p = Path(path)
     try:
-        data = _loads(p.read_bytes().decode("utf-8"))
+        data = _loads(p.read_bytes().decode("utf-8-sig"))
     except FileNotFoundError:
         raise ToolError(f"prices file not found: {p}")
     except (OSError, UnicodeDecodeError) as e:
@@ -1396,6 +1487,8 @@ def build_report(ps: PromptSet, old, new, judge, settings: Settings, old_res, ne
 
 
 PAIRED_METHOD = "exact McNemar (two-sided binomial on discordant pairs)"
+PAIRED_BASIS = ("per-prompt checks on each side; comparison checks (length, refusal, same-as-old, "
+                "judge) are not included")
 
 
 def mcnemar_exact_p(b: int, c: int) -> float | None:
@@ -1408,19 +1501,18 @@ def mcnemar_exact_p(b: int, c: int) -> float | None:
 
 
 def _paired(entries: list[dict]) -> dict:
-    """Paired pass/fail counts over prompts where both calls succeeded. A side passes when
-    every per-prompt check passed on it. A prompt with no per-prompt checks has nothing that
-    can fail on the old side, so the old side passes; the new side uses the prompt outcome."""
-    b = c = both_pass = both_fail = 0
+    """Paired pass/fail counts from the per-prompt checks on each side, over prompts where
+    both calls succeeded. Prompts without per-prompt checks are left out and counted in
+    excluded_no_checks: there is no per-side pass/fail for them."""
+    b = c = both_pass = both_fail = excluded = 0
     for e in entries:
         if e["old"]["error"] is not None or e["new"]["error"] is not None:
             continue
-        if e["checks"]:
-            old_pass = all(ch["passed_old"] for ch in e["checks"])
-            new_pass = all(ch["passed_new"] for ch in e["checks"])
-        else:
-            old_pass = True
-            new_pass = e["outcome"] == "pass"
+        if not e["checks"]:
+            excluded += 1
+            continue
+        old_pass = all(ch["passed_old"] for ch in e["checks"])
+        new_pass = all(ch["passed_new"] for ch in e["checks"])
         if old_pass and new_pass:
             both_pass += 1
         elif not old_pass and not new_pass:
@@ -1434,8 +1526,10 @@ def _paired(entries: list[dict]) -> dict:
         "old_fail_new_pass": c,
         "both_pass": both_pass,
         "both_fail": both_fail,
+        "excluded_no_checks": excluded,
         "p_value": mcnemar_exact_p(b, c),
         "method": PAIRED_METHOD,
+        "basis": PAIRED_BASIS,
     }
 
 
@@ -1470,10 +1564,16 @@ def _md_block(text: str) -> list[str]:
     return block
 
 
+def _one_line(text: object) -> str:
+    """Model and judge text can hold line breaks; in a Markdown list item or heading they
+    would start new lines, so they are collapsed to single spaces."""
+    return " ".join(str(text).split())
+
+
 def _failed_checks(entry: dict) -> list[str]:
     out = []
     if entry["outcome"] == "error":
-        out.append(f"new call failed: {entry['new']['error']}")
+        out.append(f"new call failed: {_one_line(entry['new']['error'])}")
     for c in entry["checks"]:
         if c["passed_new"] is False:
             out.append(f"{c['name']}: {c['detail']}")
@@ -1506,7 +1606,9 @@ def render_markdown(payload: dict, entries: list[dict]) -> str:
     out.append(f"| Same as old | {s['same_as_old']} |\n")
     pr = s["paired"]
     p_text = "n/a" if pr["p_value"] is None else f"{pr['p_value']:.4g}"
-    out.append(f"Paired test (exact McNemar): b={pr['old_pass_new_fail']}, c={pr['old_fail_new_pass']}, p={p_text}")
+    out.append(f"Paired test (exact McNemar): b={pr['old_pass_new_fail']}, c={pr['old_fail_new_pass']}, "
+               f"p={p_text}. Basis: {PAIRED_BASIS}.")
+    out.append(f"Prompts without per-prompt checks, left out of the paired test: {pr['excluded_no_checks']}.")
     out.append("With few prompts, a high p-value means the difference may be noise; "
                "it does not prove the models are the same.\n")
     lat, tok, cost = s["latency_ms"], s["tokens"], s["cost"]
@@ -1533,13 +1635,13 @@ def render_markdown(payload: dict, entries: list[dict]) -> str:
     for e in regressions:
         out.append(f"### `{_cell_id(e['id'])}`\n")
         for line in _failed_checks(e):
-            out.append(f"- {line.replace('`', chr(39))}")
+            out.append(f"- {_one_line(line).replace('`', chr(39))}")
         out.append("\nOld output:\n")
         out.extend(_md_block(e["old"]["output"]) if e["old"]["error"] is None
-                   else [f"Old call failed: {e['old']['error'].replace('`', chr(39))}"])
+                   else [f"Old call failed: {_one_line(e['old']['error']).replace('`', chr(39))}"])
         out.append("\nNew output:\n")
         out.extend(_md_block(e["new"]["output"]) if e["new"]["error"] is None
-                   else [f"New call failed: {e['new']['error'].replace('`', chr(39))}"])
+                   else [f"New call failed: {_one_line(e['new']['error']).replace('`', chr(39))}"])
         out.append("")
     out.append("## All prompts\n")
     out.append("| ID | Outcome | Regression | Failed checks |")
@@ -1547,7 +1649,7 @@ def render_markdown(payload: dict, entries: list[dict]) -> str:
     for e in entries:
         failed = "; ".join(_failed_checks(e)) or "none"
         out.append(f"| `{_cell_id(e['id'])}` | {e['outcome']} | {'yes' if e['regression'] else 'no'} | "
-                   f"{scan._cell(failed)} |")
+                   f"{scan._cell(_one_line(failed))} |")
     out.append("")
     out.append("## Notes\n")
     for note in payload["notes"]:
@@ -1557,16 +1659,31 @@ def render_markdown(payload: dict, entries: list[dict]) -> str:
 
 
 def _cell_id(text: str) -> str:
-    return text.replace("`", "'").replace("|", "\\|").replace("\n", " ")
+    return _one_line(text).replace("`", "'").replace("|", "\\|")
 
 
 def _write_capture(path: Path, header: dict, records: list[dict], force: bool) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
+    """Writes the capture. Everything is serialised before the file is touched. With force,
+    the text goes to a temporary file in the same directory that replaces the target, so an
+    interrupted run keeps the old capture."""
+    text = "".join(json.dumps(x, ensure_ascii=False) + "\n" for x in [header, *records])
     try:
-        with open(path, "w" if force else "x", encoding="utf-8") as f:
-            f.write(json.dumps(header, ensure_ascii=False) + "\n")
-            for rec in records:
-                f.write(json.dumps(rec, ensure_ascii=False) + "\n")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        if not force:
+            with open(path, "x", encoding="utf-8") as f:
+                f.write(text)
+            return
+        fd, tmp_name = tempfile.mkstemp(dir=path.parent, prefix=path.name + ".", suffix=".tmp")
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(text)
+            os.replace(tmp_name, path)
+        except BaseException:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
     except FileExistsError:
         raise ToolError(f"refusing to overwrite {path}; remove it or pass --force")
     except OSError as e:
@@ -1574,8 +1691,19 @@ def _write_capture(path: Path, header: dict, records: list[dict], force: bool) -
 
 
 def _check_writable(path: Path, force: bool) -> None:
+    """Before any model call: the target must be creatable (or replaceable with force), and
+    the nearest existing folder above it must be a writable directory."""
+    if path.is_dir():
+        raise ToolError(f"cannot write {path}: it is a directory")
     if path.exists() and not force:
         raise ToolError(f"refusing to overwrite {path}; remove it or pass --force")
+    parent = path.parent
+    while not parent.exists() and parent != parent.parent:
+        parent = parent.parent
+    if not parent.is_dir():
+        raise ToolError(f"cannot write {path}: {parent} is not a directory")
+    if not os.access(parent, os.W_OK):
+        raise ToolError(f"cannot write {path}: {parent} is not writable")
 
 
 def _capture_records(ps: PromptSet, adapter, results: list[CallResult]) -> list[dict]:
@@ -1620,6 +1748,25 @@ def _fail_text(e: Exception) -> None:
     print(f"error: {e}", file=sys.stderr)
 
 
+def _secret_values() -> list[str]:
+    """Values of environment variables that look like credentials, longest first."""
+    values = []
+    for name, value in os.environ.items():
+        if any(word in name.upper() for word in ("KEY", "TOKEN", "SECRET", "PASS")):
+            if len(value.strip()) >= 6:
+                values.append(value.strip())
+    return sorted(values, key=len, reverse=True)
+
+
+def _fatal_line(e: BaseException) -> str:
+    """One scrubbed line for an unexpected exception: no traceback, no key."""
+    text = str(e) or type(e).__name__
+    for secret in _secret_values():
+        text = text.replace(secret, scan.FULL_MASK)
+    text = " ".join(scan.mask_secrets(text).split())
+    return f"unexpected {type(e).__name__}: {text}"[:300]
+
+
 # ---------------------------------------------------------------- CLI
 
 def main_capture(argv: list[str] | None = None) -> int:
@@ -1650,6 +1797,9 @@ def main_capture(argv: list[str] | None = None) -> int:
         _write_capture(out, header, _capture_records(ps, adapter, results), args.force)
     except (ToolError, OSError) as e:
         _fail_text(e)
+        return 2
+    except Exception as e:  # never a traceback: it could carry a key
+        print(f"error: {_fatal_line(e)}", file=sys.stderr)
         return 2
     failed = sum(1 for r in results if r.error is not None)
     print(f"captured {len(results)} prompt(s) from {adapter.redacted} into {out}; {failed} failed")
@@ -1739,6 +1889,9 @@ def main_compare(argv: list[str] | None = None) -> int:
             _write_capture(save_new, _capture_header(ps, new), _capture_records(ps, new, new_res), False)
     except (ToolError, OSError) as e:
         _fail_text(e)
+        return 2
+    except Exception as e:  # never a traceback: it could carry a key
+        print(f"error: {_fatal_line(e)}", file=sys.stderr)
         return 2
     s = payload["summary"]
     print(f"{s['result']}: {s['passed']} of {s['prompts']} prompts passed "

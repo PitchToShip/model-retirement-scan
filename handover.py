@@ -12,6 +12,8 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import json
+import math
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -54,8 +56,22 @@ def md(value: object) -> str:
     """Escape an untrusted value for a Markdown table cell or bullet: pipes, backticks and
     newlines (scan._cell), '<' so no raw HTML is emitted, and square brackets so no link
     can be formed. Inputs written by others are data, never markup."""
-    text = scan._cell(str(value))
+    # Carriage returns and Unicode line/paragraph separators start new lines in Markdown too.
+    text = CONTROL_BREAK_RE.sub(" ", str(value))
+    text = scan._cell(text)
     return text.replace("<", "&lt;").replace("[", "\\[").replace("]", "\\]")
+
+
+CONTROL_BREAK_RE = re.compile("[\r\x0b\x0c\x1c-\x1e\x85\u2028\u2029]")
+
+
+def _as_list(value: object) -> list:
+    """A list as is; a single string or value is one item; null is no items."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
 
 
 def _date(value: object, where: str) -> dt.date:
@@ -117,6 +133,28 @@ class Loaded:
     date: dt.date   # the input's own date: scan/azure "today", regression "created_at"
 
 
+def _reject_constant(name: str):
+    raise ValueError(f"{name} is not allowed in a report")
+
+
+def _check_numbers(doc: object, path: str) -> None:
+    """Every number must be finite and convertible to a float (a 400-digit integer is not)."""
+    stack = [doc]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+        elif isinstance(value, (int, float)) and not isinstance(value, bool):
+            try:
+                number = float(value)
+            except (OverflowError, ValueError):
+                raise ToolError(f"{path}: a number is out of range")
+            if not math.isfinite(number):
+                raise ToolError(f"{path}: a number is not finite (NaN or Infinity, or out of range)")
+
+
 def _read_doc(path: str) -> dict:
     try:
         raw = Path(path).expanduser().read_bytes()
@@ -129,11 +167,16 @@ def _read_doc(path: str) -> dict:
     except UnicodeDecodeError:
         raise ToolError(f"not JSON (not UTF-8 text): {path}")
     try:
-        doc = json.loads(text)
+        doc = json.loads(text, parse_constant=_reject_constant)
     except json.JSONDecodeError as e:
         raise ToolError(f"not JSON: {path} (line {e.lineno}: {e.msg})")
+    except ValueError as e:  # NaN/Infinity, or an integer too long to convert
+        raise ToolError(f"not valid JSON for a report: {path} ({e})")
+    except RecursionError:
+        raise ToolError(f"not valid JSON for a report: {path} (nested too deeply)")
     if not isinstance(doc, dict):
         raise ToolError(f"not a report (expected a JSON object): {path}")
+    _check_numbers(doc, path)
     return doc
 
 
@@ -219,7 +262,7 @@ class Row:
 def _scan_rows(loaded: Loaded) -> list[Row]:
     doc = loaded.doc
     root_name = _root_name(str(doc["scanned_root"]))
-    urls = [str(u) for u in (doc["data"].get("source_urls") or [])]
+    urls = [str(u) for u in _as_list(doc["data"].get("source_urls"))]
     rows = []
     for item in doc["summary"]:
         model_id = str(item.get("model_id") or "")
@@ -274,7 +317,7 @@ def _azure_rows(loaded: Loaded) -> list[Row]:
         outlook = d.get("upgrade_outlook") or NO_VALUE
         if d.get("match") == "fine-tuned":
             outlook = f"Fine-tuned model. {outlook}" if outlook != NO_VALUE else "Fine-tuned model."
-        extra = [str(n) for n in (d.get("notes_resolution") or []) if str(n).strip()]
+        extra = [str(n) for n in _as_list(d.get("notes_resolution")) if str(n).strip()]
         if extra:
             outlook = f"{outlook} ({'; '.join(extra)})" if outlook != NO_VALUE else "; ".join(extra)
         names = tuple(str(n).lower() for n in (d.get("model_name"), d.get("deployment_name")) if n)
@@ -431,6 +474,15 @@ def _open_items(rows: list[Row], scans: list[Loaded], azures: list[Loaded],
                     f"{d.get('model_version_expr') or d.get('model_version') or 'not set'})")
             elif match in ACTIVE_MATCHES and d.get("retirement_date") is None:
                 add("no-date", f"no retirement date listed for {name} ({where}, match {match})")
+            elif match == "loop" and (loaded.doc.get("summary") or {}).get("loop_without_configs"):
+                add("loop-inputs",
+                    f"Azure deployment loop with no deployment list found: check its inputs by hand "
+                    f"({where}, model {d.get('model_name_expr') or name})")
+            if match in ACTIVE_MATCHES and (d.get("type_unknown")
+                                            or (d.get("deployment_type") or "unknown") == "unknown"):
+                add("type-unknown",
+                    f"Azure deployment type unknown: check whether {name} ({where}) is Provisioned, "
+                    f"which is not upgraded automatically")
 
     for row in rows:
         if row.replacement is None:
@@ -460,8 +512,7 @@ def _open_items(rows: list[Row], scans: list[Loaded], azures: list[Loaded],
 
 
 def _fetched_dates(loaded: Loaded) -> list[dt.date]:
-    raw = loaded.doc["data"].get("fetched")
-    values = raw if isinstance(raw, list) else [raw]
+    values = _as_list(loaded.doc["data"].get("fetched"))
     out = []
     for value in values:
         if value is None:
@@ -529,7 +580,7 @@ def build_payload(loaded: list[Loaded], today: dt.date, title: str, generated_at
     by_url: dict[str, dict] = {}
     for loaded_input in scans + azures:
         if loaded_input.kind == "scan":
-            urls = [str(u) for u in (loaded_input.doc["data"].get("source_urls") or [])]
+            urls = [str(u) for u in _as_list(loaded_input.doc["data"].get("source_urls"))]
         else:
             urls = [str(loaded_input.doc["data"].get(k)) for k in ("source_url", "lifecycle_url")
                     if loaded_input.doc["data"].get(k)]
