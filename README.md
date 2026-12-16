@@ -165,3 +165,9 @@ The suite covers matching and longest-match rules, short legacy IDs, per-provide
 - **Deployment names and aliases are not detected.** A deployment name is a name you choose, not a model ID. For example, `AZURE_OPENAI_DEPLOYMENT=prod-chat` is not reported, even if the model behind that deployment retires. A line such as `model="gpt-4o"` in the same code is still reported.
 - It covers only the IDs on the OpenAI, Anthropic and Google Gemini deprecation pages. Other providers are not covered, and neither are the separate schedules that partner platforms (Amazon Bedrock, Google-managed Claude, Gemini on Vertex AI) set for their own copies of a model.
 - It is not a security scanner.
+
+## Need help migrating?
+
+The scanner is free and always will be. If you would rather hand the change over, PitchToShip does paid migrations: we take the scan results, move each call to the replacement model on a branch, run your own tests, and send a short report of what changed. Replacement models can behave differently, so prompts may need retuning, and we say so where we see it.
+
+Write to hello@pitchtoship.com with the repository size and your deadline for a fixed quote.
