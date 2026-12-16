@@ -1,0 +1,43 @@
+name: ci
+on:
+  push:
+    branches: [main]
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        python-version: ["3.10", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+      - run: python3 -m unittest discover -s tests
+
+  # Runs the layout from the README's CI gate example: the code under test in
+  # repo/, the scanner in scanner/, and only repo/ scanned.
+  readme-example:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: scanner
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Clean sample passes the gate
+        run: |
+          mkdir -p repo
+          printf 'client.chat(model="some-current-model")\n' > repo/app.py
+          python3 scanner/scan.py repo --fail-within 60 --out-dir scan-report
+      - name: Sample with a retiring model fails the gate
+        run: |
+          printf 'client.chat(model="gpt-4o-mini")\n' > repo/old.py
+          if python3 scanner/scan.py repo --fail-within 60 --out-dir scan-report; then
+            echo "expected exit 1" && exit 1
+          fi
+          test -f scan-report/report.md
