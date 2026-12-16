@@ -6,6 +6,11 @@ provider has scheduled for retirement, and tells you how many days each one has 
 It uses only the Python standard library (Python 3.10 or newer). It never sends
 anything over the network and never reads `.env` files.
 
+Want to try it without installing anything? There is a
+[browser version](https://polite-beach-0a2fbce0f.8.azurestaticapps.net/). It scans a
+folder you drop on the page, or a public GitHub repository, inside your browser. Your
+code is not uploaded; for a GitHub repository the page fetches the files from GitHub.
+
 ## Run it
 
 ```sh
