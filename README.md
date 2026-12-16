@@ -265,4 +265,9 @@ The suite covers matching and longest-match rules, partner-platform spellings wi
 
 The scanner is free and always will be. If you would rather hand the change over, PitchToShip does paid migrations: we take the scan results, move each call to the replacement model on a branch, run your own tests, and send a short report of what changed. Replacement models can behave differently, so prompts may need retuning, and we say so where we see it.
 
-Write to hello@pitchtoship.com with the repository size and your deadline for a fixed quote.
+There are two fixed prices, in US dollars, per repository:
+
+- **Audit, $300.** We run the scan and send a written list of every call to a retiring model, its cut-off date and a suggested replacement.
+- **Migration, $1,500.** The audit, plus the change itself: each call moved to the replacement model on a branch, your own tests run before and after, and the short report.
+
+Write to hello@pitchtoship.com with the repository size and your deadline to start. If a repository is too large for these prices, we will say so before you pay anything.
