@@ -697,7 +697,8 @@ def render_json(result: ScanResult, data_path: Path) -> str:
 
 
 def _cell(text: str) -> str:
-    return text.replace("|", "\\|").replace("`", "'").replace("\n", " ")
+    return (text.replace("|", "\\|").replace("`", "'")
+            .replace("\r\n", " ").replace("\r", " ").replace("\n", " "))
 
 
 def _model_cell(model_id: str, note: str) -> str:

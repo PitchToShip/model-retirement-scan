@@ -1687,9 +1687,10 @@
       "footnotes": []
     },
     {
-      "name": "claude-mythos-preview (gated research preview)",
+      "name": "claude-mythos-preview",
       "version": null,
       "section": "Foundry Models from partners and community / Anthropic",
+      "name_note": "gated research preview",
       "kind": "base",
       "lifecycle": "Preview",
       "retirement_date": "2027-04-02",

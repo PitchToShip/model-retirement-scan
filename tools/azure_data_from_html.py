@@ -28,6 +28,8 @@ LIFECYCLE_URL = "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts
 DASHES = {"", "—", "-", "–", "N/A"}
 DATE_RE = re.compile(r"(\d{4}-\d{2}-\d{2})")
 FOOT_RE = re.compile(r"\[\^(\d+)\]")
+# A model name cell with a trailing note in brackets: the name is the part before it.
+NAME_NOTE_RE = re.compile(r"^(\S+)\s+\(([^()]+)\)$")
 
 
 class _Tables(html.parser.HTMLParser):
@@ -147,7 +149,13 @@ def convert(page: str, fetched: str) -> dict:
             version, _ = _split(row[1])
             if name is None:
                 raise ValueError(f"row without a model name in {section}: {row}")
+            name_note = None
+            m = NAME_NOTE_RE.match(name)
+            if m:  # e.g. "claude-mythos-preview (gated research preview)"
+                name, name_note = m.group(1), m.group(2)
             rec: dict = {"name": name, "version": version, "section": section}
+            if name_note:
+                rec["name_note"] = name_note
             if fine_tuned:
                 train, tnotes, tq = _date(row[2])
                 dep, dnotes, _ = _date(row[3])
