@@ -1,0 +1,688 @@
+#!/usr/bin/env python3
+"""Find model IDs scheduled for retirement in a source tree.
+
+Standard library only. Reads a local data file, walks a directory and writes
+a Markdown and a JSON report. It never opens a network connection and never
+reads .env files (only .env.example-style names).
+
+Exit codes: 0 = no findings (or none within --fail-within), 1 = at least one
+finding (within --fail-within days when given), 2 = error.
+"""
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fnmatch
+import json
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+from pathlib import Path
+
+TOOL_VERSION = "1.1.0"
+HERE = Path(__file__).resolve().parent
+DEFAULT_DATA = HERE / "data" / "retirements.json"
+DEFAULT_OUT_DIR = "model-retirement-report"
+MAX_BYTES = 2 * 1024 * 1024
+SNIPPET_MAX = 160
+
+SKIP_DIRS = {
+    ".git", ".hg", ".svn", "node_modules", "venv", ".venv", "env", "dist",
+    "build", "__pycache__", ".tox", ".mypy_cache", ".pytest_cache", ".ruff_cache",
+    ".idea", ".vscode", "target", "vendor", ".next", ".gradle", "site-packages",
+}
+
+SCAN_EXTS = {
+    ".py", ".js", ".mjs", ".cjs", ".ts", ".tsx", ".jsx", ".go", ".rb", ".java",
+    ".kt", ".rs", ".cs", ".php", ".swift", ".sh", ".bash", ".zsh", ".ps1",
+    ".yaml", ".yml", ".toml", ".ini", ".cfg", ".conf", ".json", ".md", ".mdx", ".txt",
+    ".ipynb", ".r", ".ex", ".exs", ".scala", ".clj", ".tf", ".dockerfile",
+    ".html", ".sql", ".vue", ".svelte", ".xml", ".properties", ".gradle",
+}
+EXAMPLE_SUFFIXES = {".example", ".sample", ".template"}
+SCAN_NAMES = {"dockerfile", "makefile"}
+# Matched against the lower-cased file name: Dockerfile, Dockerfile.*, docker-compose*.yml/.yaml.
+DOCKER_NAME_RE = re.compile(r"^(?:dockerfile(?:\..+)?|docker-compose.*\.ya?ml)$")
+
+# A model id is delimited by anything that is not an id character. A dot
+# counts as part of an id only when a letter or digit follows it (so
+# "gpt-4o." at the end of a sentence still matches).
+ID_CHAR = r"A-Za-z0-9_\-"
+
+# Short ids (under SHORT_ID_LEN characters, or in LEGACY_SHORT_IDS) are easy to
+# confuse with variable names, so they only count inside a quoted string
+# literal, as the value of a model-like key, or after a model-like command-line flag.
+SHORT_ID_LEN = 5
+LEGACY_SHORT_IDS = frozenset({"ada", "babbage", "curie", "davinci", "o1", "o3"})
+# No leading character class here: the key only has to end in one of these words, and
+# a greedy prefix made matching quadratic on long unbroken lines (minified or hex data).
+MODEL_KEY = r"(?:model|engine|deployment)(?:_?name)?[\"']?\s*[:=]\s*[\"']?"
+
+# A command-line flag whose value follows after a space: --model o3, --chat-model o1,
+# --deployment-name curie. (--model=o3 is already covered by MODEL_KEY.)
+MODEL_FLAG = (r"(?<![" + ID_CHAR + r"])-{1,2}(?:[A-Za-z0-9]+[-_]){0,4}"
+              r"(?:model|engine|deployment)(?:[-_]?name)?\s+[\"']?")
+
+SECRET_VALUE_RE = re.compile(r"\b(sk-[A-Za-z0-9_\-]{8,})")
+# Key-named values: the key ends in one of these words, optionally followed by more
+# name parts (SECRET_ACCESS_KEY, api_key_prod, token_id). Spaces around '=' or ':' are
+# allowed. The whole value is masked, including quoted values that contain spaces or
+# escaped quotes. A value whose quote never closes is masked to the end of the line.
+# There is no leading name pattern: the text before the key word is left as it is.
+SECRET_KEY_WORDS = (
+    r"api[_-]?key|apikey|secret|token|passwd|password|passphrase|pwd|(?<![A-Za-z])pass"
+    r"|auth|credentials?|private[_-]?key|access[_-]?key"
+)
+SECRET_ASSIGN_RE = re.compile(
+    r"(?i)("
+    r"(?:" + SECRET_KEY_WORDS + r")"
+    r"(?:key|secret|token)?(?:[_-][A-Za-z0-9]+){0,8}"
+    r"['\"]?\s*[:=]\s*)"
+    r"(?:\"((?:[^\"\\\n]|\\.)*)\"|'((?:[^'\\\n]|\\.)*)'|([\"'][^\n]*)|([^\s'\",;]+))"
+)
+# Authorization headers: the scheme word is kept, the credential is masked whole.
+AUTH_HEADER_RE = re.compile(
+    r"(?i)(\bauthorization[\"']?\s*[:=]\s*[\"']?(?:(?:basic|bearer|digest|token|negotiate|apikey)\s+)?)"
+    r"[^\s\"',;]+"
+)
+LONG_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9+/_\-])[A-Za-z0-9+/_\-]{32,}={0,2}(?![A-Za-z0-9+/_\-])")
+URL_CRED_RE = re.compile(r"(://)[^\s/@]+@")
+BEARER_RE = re.compile(r"(?i)(\bbearer\s+)[A-Za-z0-9._~+/=\-]{9,}")
+AWS_KEY_RE = re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b")
+JWT_RE = re.compile(
+    r"(?<![A-Za-z0-9_\-])[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}\.[A-Za-z0-9_\-]{10,}(?![A-Za-z0-9_\-])"
+)
+FULL_MASK = "****"
+
+
+class ToolError(Exception):
+    """Bad input: missing path, malformed data file, bad date or argument."""
+
+
+@dataclass
+class Model:
+    id: str
+    shutdown_date: dt.date
+    replacement: str
+    source_url: str
+    fetched: str
+    notice_date: str | None = None
+    provider: str = "openai"
+    section: str = ""
+
+
+@dataclass
+class Finding:
+    file: str
+    line: int
+    snippet: str
+    model_id: str
+    shutdown_date: str
+    days_left: int
+    status: str
+    replacement: str
+    source_url: str
+
+
+@dataclass
+class ScanResult:
+    root: str
+    today: dt.date
+    findings: list[Finding] = field(default_factory=list)
+    files_scanned: int = 0
+    skipped: list[dict] = field(default_factory=list)
+    errors: list[dict] = field(default_factory=list)
+    # Files that were seen but not read, counted by reason and by extension.
+    not_scanned_reasons: dict[str, int] = field(default_factory=dict)
+    not_scanned_exts: dict[str, int] = field(default_factory=dict)
+    # Directories that were pruned (by name), counted but not walked.
+    not_scanned_dirs: dict[str, int] = field(default_factory=dict)
+    data_sources: list[str] = field(default_factory=list)
+    data_fetched: list[str] = field(default_factory=list)
+
+
+# ---------------------------------------------------------------- data
+
+def load_models(path: Path) -> list[Model]:
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        raise ToolError(f"data file not found: {path}")
+    except (OSError, UnicodeDecodeError) as e:
+        raise ToolError(f"cannot read data file {path}: {e}")
+    except json.JSONDecodeError as e:
+        raise ToolError(f"data file is not valid JSON: {path}: {e}")
+    items = raw.get("models") if isinstance(raw, dict) else None
+    if not isinstance(items, list):
+        raise ToolError("data file must contain a 'models' list")
+    models: list[Model] = []
+    seen: set[str] = set()
+    for n, item in enumerate(items):
+        if not isinstance(item, dict):
+            raise ToolError(f"models[{n}] is not an object")
+        mid = item.get("id")
+        if not isinstance(mid, str) or not mid.strip():
+            raise ToolError(f"models[{n}] has no id")
+        if mid in seen:
+            raise ToolError(f"duplicate model id in data file: {mid}")
+        seen.add(mid)
+        try:
+            shutdown = dt.date.fromisoformat(str(item.get("shutdown_date")))
+        except ValueError:
+            raise ToolError(f"models[{n}] ({mid}) has a bad shutdown_date")
+        models.append(Model(
+            id=mid,
+            shutdown_date=shutdown,
+            replacement=str(item.get("replacement", "")),
+            source_url=str(item.get("source_url", "")),
+            fetched=str(item.get("fetched", "")),
+            notice_date=item.get("notice_date"),
+            provider=str(item.get("provider", "")),
+            section=str(item.get("section", "")),
+        ))
+    return models
+
+
+def parse_today(value: str | None) -> dt.date:
+    if value is None:
+        return dt.date.today()
+    try:
+        return dt.date.fromisoformat(value)
+    except ValueError:
+        raise ToolError(f"--today must be YYYY-MM-DD, got {value!r}")
+
+
+# ---------------------------------------------------------------- matching
+
+def is_short_id(mid: str) -> bool:
+    return len(mid) < SHORT_ID_LEN or mid in LEGACY_SHORT_IDS
+
+
+def build_matcher(models: list[Model]) -> re.Pattern:
+    """One compiled pattern with four named alternatives:
+
+    - long: a whole-token id (longest first, so the longest id wins).
+    - q: a short id that is exactly a quoted string literal.
+    - k: a short id that is the value of a model-like key (model, engine, deployment ...).
+    - f: a short id that follows a model-like command-line flag (--model o3).
+    """
+    ids = {m.id for m in models}
+    longs = sorted((i for i in ids if not is_short_id(i)), key=lambda s: (-len(s), s))
+    shorts = sorted((i for i in ids if is_short_id(i)), key=lambda s: (-len(s), s))
+    parts = []
+    if longs:
+        alt = "|".join(re.escape(i) for i in longs)
+        parts.append(r"(?<![" + ID_CHAR + r"])(?P<long>" + alt + r")(?![" + ID_CHAR + r"])(?!\.[A-Za-z0-9])")
+    if shorts:
+        alt = "|".join(re.escape(i) for i in shorts)
+        parts.append(r"(?<=[\"'])(?P<q>" + alt + r")(?=[\"'])")
+        parts.append(r"(?i:" + MODEL_KEY + r")(?P<k>" + alt + r")(?![" + ID_CHAR + r"])(?!\.[A-Za-z0-9])")
+        parts.append(r"(?i:" + MODEL_FLAG + r")(?P<f>" + alt + r")(?![" + ID_CHAR + r"])(?!\.[A-Za-z0-9])")
+    if not parts:
+        return re.compile(r"(?!x)x")  # matches nothing
+    return re.compile("|".join("(?:" + p + ")" for p in parts))
+
+
+def find_ids(line: str, matcher: re.Pattern) -> list[tuple[int, int, str]]:
+    out = []
+    for m in matcher.finditer(line):
+        # groupdict() holds only the groups this pattern has: a data file with only
+        # short ids has no "long" group, and one with only long ids has no "q" or "k".
+        for name, value in m.groupdict().items():
+            if value is not None:
+                out.append((m.start(name), m.end(name), value))
+                break
+    return out
+
+
+# ---------------------------------------------------------------- secrets
+
+def _mask(value: str) -> str:
+    """Partial mask, kept for sk- keys and long random strings (first 4 chars shown)."""
+    if len(value) <= 8:
+        return FULL_MASK
+    return value[:4] + FULL_MASK
+
+
+def _assign_repl(m: re.Match) -> str:
+    head = m.group(1)
+    if m.group(2) is not None:
+        return head + '"' + FULL_MASK + '"'
+    if m.group(3) is not None:
+        return head + "'" + FULL_MASK + "'"
+    if m.group(4) is not None:
+        # The quote never closes on this line: hide everything after it.
+        return head + m.group(4)[0] + FULL_MASK
+    return head + FULL_MASK
+
+
+def mask_secrets(text: str) -> str:
+    # Whole-value masks first: URL credentials, Bearer tokens, AWS key IDs, JWT-like strings.
+    text = URL_CRED_RE.sub(lambda m: m.group(1) + FULL_MASK + "@", text)
+    text = BEARER_RE.sub(lambda m: m.group(1) + FULL_MASK, text)
+    text = AUTH_HEADER_RE.sub(lambda m: m.group(1) + FULL_MASK, text)
+    text = AWS_KEY_RE.sub(FULL_MASK, text)
+    text = JWT_RE.sub(FULL_MASK, text)
+    # Then the partial masks (legacy behaviour) and key-named values.
+    text = SECRET_VALUE_RE.sub(lambda m: _mask(m.group(1)), text)
+    text = SECRET_ASSIGN_RE.sub(_assign_repl, text)
+    text = LONG_TOKEN_RE.sub(lambda m: _mask(m.group(0)), text)
+    return text
+
+
+def _window(masked: str, stripped: str, rel_start: int, ident: str) -> str:
+    """Keep at most SNIPPET_MAX chars of an already-masked line, around the id."""
+    if len(masked) <= SNIPPET_MAX:
+        return masked
+    if masked == stripped:
+        idx = rel_start
+    else:
+        # Masking changes length; look for the id near where it was, then anywhere.
+        shrink = max(0, len(stripped) - len(masked))
+        idx = masked.find(ident, max(0, rel_start - shrink - 16))
+        if idx < 0:
+            idx = masked.find(ident)
+        if idx < 0:
+            idx = max(0, min(rel_start, len(masked)))
+    left = max(0, idx - SNIPPET_MAX // 2)
+    right = min(len(masked), left + SNIPPET_MAX)
+    left = max(0, right - SNIPPET_MAX)
+    piece = masked[left:right]
+    return ("..." if left > 0 else "") + piece + ("..." if right < len(masked) else "")
+
+
+def make_snippet(line: str, start: int, end: int, masked: str | None = None) -> str:
+    """Mask secrets, then keep a window of at most SNIPPET_MAX chars around the match.
+
+    Pass `masked` (mask_secrets of the stripped line) to reuse one masking pass for
+    every finding on the same line."""
+    stripped = line.strip()
+    offset = line.find(stripped) if stripped else 0
+    if masked is None:
+        masked = mask_secrets(stripped)
+    return _window(masked, stripped, start - offset, line[start:end])
+
+
+# ---------------------------------------------------------------- skipping
+
+def _gitignore_patterns(root: Path, negated: bool) -> list[tuple[str, bool]]:
+    path = root / ".gitignore"
+    try:
+        lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        return []
+    patterns = []
+    for line in lines:
+        s = line.strip()
+        if not s or s.startswith("#") or s.startswith("!") != negated:
+            continue
+        if negated:
+            s = s[1:].strip()
+        dir_only = s.endswith("/")
+        s = s.strip("/")
+        if s:
+            patterns.append((s, dir_only))
+    return patterns
+
+
+def load_gitignore(root: Path) -> list[tuple[str, bool]]:
+    """A simplified .gitignore reader: basename globs, dir-only with a trailing slash,
+    and path globs when the pattern contains a slash. Negation lines are not in this
+    list; see load_gitignore_keep."""
+    return _gitignore_patterns(root, negated=False)
+
+
+def load_gitignore_keep(root: Path) -> list[tuple[str, bool]]:
+    """Patterns from negation lines (`!pattern`). A file or folder that matches one is
+    kept in the scan even when an ignore pattern also matches it, whatever the order of
+    the lines. This errs towards reading more, so an allow-list style .gitignore
+    (`*` then `!src/`) does not hide the whole tree."""
+    return _gitignore_patterns(root, negated=True)
+
+
+def _ignored(rel: str, name: str, is_dir: bool, patterns: list[tuple[str, bool]]) -> bool:
+    for pat, dir_only in patterns:
+        if dir_only and not is_dir:
+            continue
+        if "/" in pat:
+            if fnmatch.fnmatch(rel, pat):
+                return True
+        elif fnmatch.fnmatch(name, pat):
+            return True
+    return False
+
+
+def is_env_name(name: str) -> bool:
+    """Real env files (.env, .env.local, prod.env ...). Example-style names are not env files."""
+    lower = name.lower()
+    if not (lower.startswith(".env") or lower.endswith(".env")):
+        return False
+    return not any(lower.endswith(suf) for suf in EXAMPLE_SUFFIXES)
+
+
+def is_scannable_name(name: str) -> bool:
+    if is_env_name(name):
+        return False
+    lower = name.lower()
+    if lower in SCAN_NAMES or DOCKER_NAME_RE.match(lower):
+        return True
+    suffix = Path(lower).suffix
+    if suffix in EXAMPLE_SUFFIXES:
+        # Any example-style file is scanned (env.example, settings.env.sample, ...).
+        return True
+    return suffix in SCAN_EXTS
+
+
+def _bump(counter: dict[str, int], key: str) -> None:
+    counter[key] = counter.get(key, 0) + 1
+
+
+def _ext_label(name: str) -> str:
+    lower = name.lower()
+    suffix = Path(lower).suffix
+    if suffix:
+        return suffix
+    return lower if lower.startswith(".") else "(no extension)"
+
+
+def _not_scanned(result: ScanResult, name: str, reason: str) -> None:
+    _bump(result.not_scanned_reasons, reason)
+    _bump(result.not_scanned_exts, _ext_label(name))
+
+
+def _walk(root: Path, out_dir: Path | None, result: ScanResult):
+    patterns = load_gitignore(root)
+    keep_patterns = load_gitignore_keep(root)
+
+    def ignored(rel: str, name: str, is_dir: bool) -> bool:
+        return (_ignored(rel, name, is_dir, patterns)
+                and not _ignored(rel, name, is_dir, keep_patterns))
+
+    for dirpath, dirnames, filenames in os.walk(root, followlinks=False):
+        here = Path(dirpath)
+        rel_dir = here.relative_to(root).as_posix()
+        keep = []
+        for d in sorted(dirnames):
+            rel = d if rel_dir == "." else f"{rel_dir}/{d}"
+            full = here / d
+            if out_dir is not None and full.resolve() == out_dir:
+                continue
+            if d in SKIP_DIRS or ignored(rel, d, True) or full.is_symlink():
+                _bump(result.not_scanned_dirs, d)
+                continue
+            keep.append(d)
+        dirnames[:] = keep
+        for f in sorted(filenames):
+            rel = f if rel_dir == "." else f"{rel_dir}/{f}"
+            if ignored(rel, f, False):
+                result.skipped.append({"file": rel, "reason": "gitignore"})
+                _not_scanned(result, f, "gitignored")
+                continue
+            if is_env_name(f):
+                # Never opened. Only the extension is counted, never the name.
+                _not_scanned(result, f, "env file (never read)")
+                continue
+            if not is_scannable_name(f):
+                _not_scanned(result, f, "unsupported extension")
+                continue
+            path = here / f
+            if path.is_symlink():
+                result.skipped.append({"file": rel, "reason": "symlink"})
+                _not_scanned(result, f, "symlink")
+                continue
+            try:
+                size = path.stat().st_size
+            except OSError as e:
+                result.errors.append({"file": rel, "error": str(e)})
+                _not_scanned(result, f, "unreadable (see errors)")
+                continue
+            if size > MAX_BYTES:
+                result.skipped.append({"file": rel, "reason": "larger than 2 MB"})
+                _not_scanned(result, f, "larger than 2 MB")
+                continue
+            yield path, rel
+
+
+# ---------------------------------------------------------------- scanning
+
+def _read_text(path: Path) -> str | None:
+    data = path.read_bytes()
+    if data[:2] in (b"\xff\xfe", b"\xfe\xff") and data[2:4] != b"\x00\x00":
+        return data.decode("utf-16", errors="replace")  # UTF-16 with a byte-order mark
+    if b"\x00" in data[:8192]:
+        return None  # binary
+    return data.decode("utf-8", errors="replace")
+
+
+def _status(days_left: int) -> str:
+    return "already retired" if days_left < 0 else "upcoming"
+
+
+def scan_tree(root: Path, models: list[Model], today: dt.date,
+              out_dir: Path | None = None) -> ScanResult:
+    root = root.resolve()
+    result = ScanResult(
+        root=str(root), today=today,
+        data_sources=sorted({m.source_url for m in models if m.source_url}),
+        data_fetched=sorted({m.fetched for m in models if m.fetched}),
+    )
+    matcher = build_matcher(models)
+    by_id = {m.id: m for m in models}
+    for path, rel in _walk(root, out_dir.resolve() if out_dir else None, result):
+        try:
+            text = _read_text(path)
+        except OSError as e:
+            result.errors.append({"file": rel, "error": str(e)})
+            _not_scanned(result, path.name, "unreadable (see errors)")
+            continue
+        if text is None:
+            result.skipped.append({"file": rel, "reason": "binary"})
+            _not_scanned(result, path.name, "binary")
+            continue
+        result.files_scanned += 1
+        for lineno, line in enumerate(text.splitlines(), 1):
+            masked = None  # one masking pass per line, however many ids it holds
+            for start, end, mid in find_ids(line, matcher):
+                if masked is None:
+                    masked = mask_secrets(line.strip())
+                model = by_id[mid]
+                days_left = (model.shutdown_date - today).days
+                result.findings.append(Finding(
+                    file=rel,
+                    line=lineno,
+                    snippet=make_snippet(line, start, end, masked),
+                    model_id=mid,
+                    shutdown_date=model.shutdown_date.isoformat(),
+                    days_left=days_left,
+                    status=_status(days_left),
+                    replacement=model.replacement,
+                    source_url=model.source_url,
+                ))
+    result.findings.sort(key=lambda f: (f.shutdown_date, f.model_id, f.file, f.line))
+    return result
+
+
+def summarise(result: ScanResult) -> list[dict]:
+    groups: dict[str, dict] = {}
+    for f in result.findings:
+        g = groups.setdefault(f.model_id, {
+            "model_id": f.model_id, "shutdown_date": f.shutdown_date,
+            "days_left": f.days_left, "status": f.status,
+            "replacement": f.replacement, "occurrences": 0, "files": set(),
+        })
+        g["occurrences"] += 1
+        g["files"].add(f.file)
+    rows = []
+    for g in groups.values():
+        g["files"] = len(g["files"])
+        rows.append(g)
+    rows.sort(key=lambda g: (g["shutdown_date"], g["model_id"]))
+    return rows
+
+
+def not_scanned_total(result: ScanResult) -> int:
+    return sum(result.not_scanned_reasons.values())
+
+
+# ---------------------------------------------------------------- reports
+
+def _sorted_counts(counter: dict[str, int]) -> dict[str, int]:
+    return dict(sorted(counter.items(), key=lambda kv: (-kv[1], kv[0])))
+
+
+def render_json(result: ScanResult, data_path: Path) -> str:
+    payload = {
+        "tool_version": TOOL_VERSION,
+        "scanned_root": result.root,
+        "today": result.today.isoformat(),
+        "data_file": str(data_path),
+        "data": {
+            "source_urls": result.data_sources,
+            "fetched": result.data_fetched,
+        },
+        "files_scanned": result.files_scanned,
+        "finding_count": len(result.findings),
+        "summary": summarise(result),
+        "findings": [f.__dict__ for f in result.findings],
+        "not_scanned": {
+            "files": not_scanned_total(result),
+            "by_reason": _sorted_counts(result.not_scanned_reasons),
+            "by_extension": _sorted_counts(result.not_scanned_exts),
+            "directories": _sorted_counts(result.not_scanned_dirs),
+        },
+        "skipped": result.skipped,
+        "errors": result.errors,
+    }
+    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+
+
+def _cell(text: str) -> str:
+    return text.replace("|", "\\|").replace("`", "'").replace("\n", " ")
+
+
+def _not_scanned_md(result: ScanResult) -> list[str]:
+    total = not_scanned_total(result)
+    out = ["## Not scanned\n"]
+    out.append(f"{total} file(s) were seen but not read. A clean result does not cover them.\n")
+    if result.not_scanned_reasons:
+        out.append("| Reason | Files |")
+        out.append("|---|---|")
+        for reason, n in _sorted_counts(result.not_scanned_reasons).items():
+            out.append(f"| {_cell(reason)} | {n} |")
+        out.append("")
+    if result.not_scanned_exts:
+        out.append("| Extension | Files |")
+        out.append("|---|---|")
+        for ext, n in _sorted_counts(result.not_scanned_exts).items():
+            out.append(f"| `{_cell(ext)}` | {n} |")
+        out.append("")
+    if result.not_scanned_dirs:
+        dirs = ", ".join(f"`{_cell(d)}` ({n})" for d, n in _sorted_counts(result.not_scanned_dirs).items())
+        out.append(f"Directories not walked (count of directories): {dirs}.\n")
+    return out
+
+
+def render_markdown(result: ScanResult, data_path: Path) -> str:
+    out = []
+    out.append("# Model retirement scan\n")
+    out.append(f"- Scanned: `{result.root}`")
+    out.append(f"- Data source: {', '.join(result.data_sources) or 'unknown'}")
+    out.append(f"- Data fetched: {', '.join(result.data_fetched) or 'unknown'}")
+    out.append(f"- Date used for days left: {result.today.isoformat()}")
+    out.append(f"- Files scanned: {result.files_scanned}")
+    out.append(f"- Files not scanned: {not_scanned_total(result)} (see Not scanned)")
+    out.append(f"- Findings: {len(result.findings)}")
+    out.append(f"- Data file: `{data_path.name}`")
+    out.append("- Provider pages change. Re-check the source page before you quote a date.\n")
+    summary = summarise(result)
+    out.append("## Summary (soonest shutdown first)\n")
+    if not summary:
+        out.append("No retiring model IDs found.\n")
+    else:
+        out.append("| Model ID | Shutdown | Days left | Status | Replacement | Occurrences | Files |")
+        out.append("|---|---|---|---|---|---|---|")
+        for g in summary:
+            out.append(
+                f"| `{g['model_id']}` | {g['shutdown_date']} | {g['days_left']} | {g['status']} | "
+                f"{_cell(g['replacement'])} | {g['occurrences']} | {g['files']} |"
+            )
+        out.append("")
+    out.append("## Findings\n")
+    if result.findings:
+        out.append("| File | Line | Model ID | Shutdown | Days left | Replacement | Snippet |")
+        out.append("|---|---|---|---|---|---|---|")
+        for f in result.findings:
+            out.append(
+                f"| `{_cell(f.file)}` | {f.line} | `{f.model_id}` | {f.shutdown_date} | "
+                f"{f.days_left} | {_cell(f.replacement)} | `{_cell(f.snippet)}` |"
+            )
+        out.append("")
+    else:
+        out.append("None.\n")
+    if result.errors:
+        out.append("## Errors (files not read)\n")
+        for e in result.errors:
+            out.append(f"- `{_cell(e['file'])}`: {_cell(e['error'])}")
+        out.append("")
+    out.extend(_not_scanned_md(result))
+    out.append("## Notes\n")
+    out.append("- Matching is by exact model ID with word boundaries. The longest ID wins.")
+    out.append("- Short legacy IDs (ada, babbage, curie, davinci, o1, o3 and any ID under 5 characters) count only inside a quoted string, after a model-like key, or after a flag such as --model.")
+    out.append("- Secrets in snippets are masked. Review the source file before sharing this report.")
+    out.append("- Dates come from the data file, which records the source page and fetch date.")
+    out.append("- Deployment names and aliases are not detected.")
+    out.append("- This tool does not test your code. Run your own tests after any change.\n")
+    return "\n".join(out)
+
+
+# ---------------------------------------------------------------- CLI
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Find retiring model IDs in a source tree (offline, standard library only)."
+    )
+    parser.add_argument("path", help="directory to scan")
+    parser.add_argument("--data", default=str(DEFAULT_DATA), help="retirement data file (JSON)")
+    parser.add_argument("--today", default=None, help="reference date YYYY-MM-DD (default: system date)")
+    parser.add_argument("--out-dir", default=DEFAULT_OUT_DIR,
+                        help="directory for report.md and report.json (default: ./model-retirement-report)")
+    parser.add_argument("--fail-within", type=int, default=None, metavar="DAYS",
+                        help="exit 1 only for findings due within DAYS of --today, or already retired "
+                             "(for CI gates). Default: exit 1 for any finding.")
+    try:
+        args = parser.parse_args(argv)
+    except SystemExit as e:
+        return 2 if e.code not in (0, None) else 0
+    try:
+        if args.fail_within is not None and args.fail_within < 0:
+            raise ToolError("--fail-within must be 0 or more")
+        root = Path(args.path).expanduser()
+        if not root.is_dir():
+            raise ToolError(f"not a directory: {args.path}")
+        data_path = Path(args.data).expanduser()
+        models = load_models(data_path)
+        today = parse_today(args.today)
+        out_dir = Path(args.out_dir).expanduser().resolve()
+        result = scan_tree(root, models, today, out_dir=out_dir)
+        out_dir.mkdir(parents=True, exist_ok=True)
+        (out_dir / "report.md").write_text(render_markdown(result, data_path), encoding="utf-8")
+        (out_dir / "report.json").write_text(render_json(result, data_path), encoding="utf-8")
+    except ToolError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    except OSError as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
+    counts = len(result.findings)
+    print(f"{counts} finding(s) in {result.files_scanned} file(s); "
+          f"{not_scanned_total(result)} file(s) not scanned. Reports: {out_dir}")
+    if args.fail_within is None:
+        return 1 if counts else 0
+    gate = [f for f in result.findings if f.days_left <= args.fail_within]
+    print(f"CI gate: {len(gate)} finding(s) due within {args.fail_within} day(s) or already retired.")
+    return 1 if gate else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
