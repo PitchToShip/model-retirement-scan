@@ -326,8 +326,10 @@ class TreeScanTests(unittest.TestCase):
 
     def test_real_data_file_has_ids_rechecked_against_the_page(self):
         # IDs that were missing from the first capture; re-checked on 2026-12-16.
-        by = {m.id: m for m in scan.load_models(scan.DEFAULT_DATA)}
-        self.assertEqual(len(by), 173)
+        models = scan.load_models(scan.DEFAULT_DATA)
+        by = {m.id: m for m in models}
+        self.assertEqual(len(by), 254)
+        self.assertEqual(sum(1 for m in models if m.provider == "openai"), 173)
         self.assertEqual(by["gpt-3.5-turbo-completions"].shutdown_date, D("2026-10-23"))
         self.assertEqual(by["gpt-3.5-turbo-completions"].replacement, "gpt-5.6-terra")
         for mid in ["text-similarity-ada-001", "text-search-davinci-query-001",
@@ -806,15 +808,13 @@ class DocsAndHygieneTests(unittest.TestCase):
         self.assertIn("--fail-within", text)
 
     def test_report_header_shows_source_and_fetched_date(self):
-        r = scan.ScanResult(root="/x", today=D("2026-12-16"))
+        openai_models = [m for m in scan.load_models(scan.DEFAULT_DATA) if m.provider == "openai"]
         with tempfile.TemporaryDirectory() as td:
             write(Path(td) / "a.py", "m = 'gpt-4o'\n")
-            r = scan.scan_tree(Path(td), [model("gpt-4o")], D("2026-12-16"))
-        r.data_sources = ["https://developers.openai.com/api/docs/deprecations"]
-        r.data_fetched = ["2026-12-16"]
-        header = "\n".join(scan.render_markdown(r, Path("data.json")).splitlines()[:12])
+            r = scan.scan_tree(Path(td), openai_models, D("2026-12-16"))
+        header = "\n".join(scan.render_markdown(r, Path("data.json")).splitlines()[:14])
         self.assertIn("https://developers.openai.com/api/docs/deprecations", header)
-        self.assertIn("2026-12-16", header)
+        self.assertIn("fetched 2026-12-16", header)
 
     def test_real_data_source_in_json_report(self):
         models = scan.load_models(scan.DEFAULT_DATA)
@@ -822,7 +822,11 @@ class DocsAndHygieneTests(unittest.TestCase):
             write(Path(td) / "a.py", "m = 'gpt-4o'\n")
             r = scan.scan_tree(Path(td), models, D("2026-12-16"))
         js = json.loads(scan.render_json(r, scan.DEFAULT_DATA))
-        self.assertEqual(js["data"]["source_urls"], ["https://developers.openai.com/api/docs/deprecations"])
+        self.assertEqual(set(js["data"]["source_urls"]), {
+            "https://developers.openai.com/api/docs/deprecations",
+            "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+            "https://aistudio.google.com/docs/deprecations",
+        })
         self.assertEqual(js["data"]["fetched"], ["2026-12-16"])
 
     def test_license_is_mit_with_required_copyright(self):
@@ -1127,7 +1131,8 @@ class ReviewRegressionTests(unittest.TestCase):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         scan_lines = [ln for ln in readme.splitlines() if "scan.py" in ln or ln.startswith("- `--")]
         flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", "\n".join(scan_lines)))
-        self.assertEqual(flags, {"--today", "--data", "--out-dir", "--fail-within"})
+        self.assertEqual(flags, {"--today", "--data", "--out-dir", "--fail-within",
+                                 "--provider", "--ignore-case"})
         buf = io.StringIO()
         with contextlib.redirect_stdout(buf):
             self.assertEqual(scan.main(["--help"]), 0)
@@ -1169,6 +1174,634 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_readme_warns_about_scanning_the_scanner(self):
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn("outside the folder you scan", readme)
+
+
+def real_models():
+    return scan.load_models(scan.DEFAULT_DATA)
+
+
+OPENAI_URL = "https://developers.openai.com/api/docs/deprecations"
+ANTHROPIC_URL = "https://platform.claude.com/docs/en/about-claude/model-deprecations"
+GOOGLE_URL = "https://aistudio.google.com/docs/deprecations"
+
+
+class ProviderDataTests(unittest.TestCase):
+    def test_counts_per_provider(self):
+        counts: dict[str, int] = {}
+        for m in real_models():
+            counts[m.provider] = counts.get(m.provider, 0) + 1
+        self.assertEqual(counts, {"openai": 173, "anthropic": 23, "google": 58})
+
+    def test_every_entry_is_complete(self):
+        for m in real_models():
+            self.assertIn(m.provider, scan.PROVIDERS, m.id)
+            self.assertTrue(m.replacement, m.id)
+            self.assertTrue(m.source_url.startswith("https://"), m.id)
+            self.assertEqual(m.fetched, "2026-12-16", m.id)
+
+    def test_source_url_per_provider(self):
+        urls: dict[str, set] = {}
+        for m in real_models():
+            urls.setdefault(m.provider, set()).add(m.source_url)
+        self.assertEqual(urls, {"openai": {OPENAI_URL}, "anthropic": {ANTHROPIC_URL},
+                                "google": {GOOGLE_URL}})
+
+    def test_every_provider_has_a_fetch_note(self):
+        raw = json.loads(scan.DEFAULT_DATA.read_text(encoding="utf-8"))
+        self.assertEqual(set(raw["provider_notes"]), set(scan.PROVIDERS))
+        for p in scan.PROVIDERS:
+            self.assertTrue(raw["provider_notes"][p].strip(), p)
+        for p in ("anthropic", "google"):
+            self.assertIn("2026-12-16", raw["provider_notes"][p], p)
+
+    def test_anthropic_dated_rows(self):
+        by = {m.id: m for m in real_models()}
+        opus = by["claude-opus-4-5-20251101"]
+        self.assertEqual((opus.shutdown_date, opus.notice_date, opus.replacement),
+                         (D("2027-01-22"), "2026-11-23", "claude-opus-5-5"))
+        self.assertEqual(by["claude-3-haiku-20240307"].shutdown_date, D("2026-04-20"))
+        self.assertEqual(by["claude-2.0"].shutdown_date, D("2025-07-21"))
+        self.assertEqual(by["claude-opus-4-5"].shutdown_date, D("2027-01-22"))  # undated alias
+
+    def test_google_dated_rows(self):
+        by = {m.id: m for m in real_models()}
+        self.assertEqual(by["gemini-4-argon"].shutdown_date, D("2026-12-15"))
+        self.assertEqual(by["gemini-2.0-flash-001"].shutdown_date, D("2026-06-01"))
+        self.assertEqual(by["gemini-2.0-flash-001"].replacement, "gemini-3.6-flash")
+        self.assertEqual(by["embedding-001"].shutdown_date, D("2025-10-30"))
+        self.assertIsNone(by["gemini-4-argon"].notice_date)  # the page gives no notice dates
+
+    def test_undated_or_unannounced_models_are_left_out(self):
+        ids = {m.id for m in real_models()}
+        for mid in ["claude-mythos-preview", "claude-fable-5", "claude-opus-4-8",
+                    "gemini-3.5-flash", "gemini-3.7-flash"]:
+            self.assertNotIn(mid, ids)
+
+    def test_record_without_provider_loads_as_openai(self):
+        obj = {"models": [{"id": "tts-1", "shutdown_date": "2027-01-06", "replacement": "r",
+                           "source_url": "u", "fetched": "f"}]}
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "d.json"
+            p.write_text(json.dumps(obj), encoding="utf-8")
+            self.assertEqual(scan.load_models(p)[0].provider, "openai")
+
+    def test_provider_must_be_text(self):
+        obj = {"models": [{"id": "tts-1", "provider": 5, "shutdown_date": "2027-01-06",
+                           "replacement": "r", "source_url": "u", "fetched": "f"}]}
+        with tempfile.TemporaryDirectory() as td:
+            p = Path(td) / "d.json"
+            p.write_text(json.dumps(obj), encoding="utf-8")
+            with self.assertRaises(scan.ToolError):
+                scan.load_models(p)
+
+    def test_provider_summary_counts_ids_and_urls(self):
+        rows = {p["provider"]: p for p in scan.provider_summary(real_models())}
+        self.assertEqual(rows["anthropic"]["ids"], 23)
+        self.assertEqual(rows["anthropic"]["source_urls"], [ANTHROPIC_URL])
+        self.assertEqual(rows["google"]["fetched"], ["2026-12-16"])
+
+
+class ProviderFindingTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.root = Path(self.tmp.name) / "repo"
+        write(self.root / "app.py", 'a = "gpt-4o"\nb = "claude-sonnet-4-20250514"\n'
+                                    'c = "gemini-2.0-flash-001"\n')
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def scan(self):
+        return scan.scan_tree(self.root, real_models(), D("2026-12-16"))
+
+    def test_one_finding_per_provider(self):
+        r = self.scan()
+        self.assertEqual(sorted((f.model_id, f.provider) for f in r.findings), [
+            ("claude-sonnet-4-20250514", "anthropic"),
+            ("gemini-2.0-flash-001", "google"),
+            ("gpt-4o", "openai"),
+        ])
+
+    def test_finding_carries_its_provider_source_and_status(self):
+        by = {f.model_id: f for f in self.scan().findings}
+        self.assertEqual(by["gemini-2.0-flash-001"].source_url, GOOGLE_URL)
+        self.assertEqual(by["claude-sonnet-4-20250514"].status, "already retired")
+        self.assertEqual(by["gpt-4o"].source_url, OPENAI_URL)
+
+    def test_summary_has_provider(self):
+        summary = {g["model_id"]: g["provider"] for g in scan.summarise(self.scan())}
+        self.assertEqual(summary, {"gpt-4o": "openai", "claude-sonnet-4-20250514": "anthropic",
+                                   "gemini-2.0-flash-001": "google"})
+
+    def test_markdown_header_and_tables_show_provider(self):
+        md = scan.render_markdown(self.scan(), scan.DEFAULT_DATA)
+        self.assertIn(f"  - anthropic: {ANTHROPIC_URL}, fetched 2026-12-16", md)
+        self.assertIn(f"  - google: {GOOGLE_URL}, fetched 2026-12-16", md)
+        self.assertIn("| `claude-sonnet-4-20250514` | anthropic |", md)
+        self.assertIn("| `gemini-2.0-flash-001` | google |", md)
+
+    def test_json_findings_include_provider(self):
+        js = json.loads(scan.render_json(self.scan(), scan.DEFAULT_DATA))
+        self.assertEqual({f["provider"] for f in js["findings"]}, {"openai", "anthropic", "google"})
+
+
+class SnapshotIdTests(unittest.TestCase):
+    """A longer ID must never also report the shorter ID it starts with."""
+
+    def setUp(self):
+        self.models = real_models()
+        self.matcher = scan.build_matcher(self.models)
+
+    def ids(self, line):
+        return [m for _, _, m in scan.find_ids(line, self.matcher)]
+
+    def test_every_id_matches_only_itself(self):
+        for m in self.models:
+            with self.subTest(id=m.id):
+                self.assertEqual(self.ids(f'm = "{m.id}"'), [m.id])
+                if len(m.id) >= scan.SHORT_ID_LEN and m.id not in scan.LEGACY_SHORT_IDS:
+                    self.assertEqual(self.ids(f"use {m.id} now"), [m.id])
+
+    def test_dated_claude_id_and_alias(self):
+        self.assertEqual(self.ids('x = "claude-opus-4-5-20251101"'), ["claude-opus-4-5-20251101"])
+        self.assertEqual(self.ids('x = "claude-opus-4-5"'), ["claude-opus-4-5"])
+        self.assertEqual(self.ids("claude-sonnet-4-5-20250929 claude-sonnet-4-5"),
+                         ["claude-sonnet-4-5-20250929", "claude-sonnet-4-5"])
+        self.assertEqual(self.ids("claude-opus-4-5-2025"), [])  # not an ID
+
+    def test_gemini_and_embedding_prefixes(self):
+        self.assertEqual(self.ids('"gemini-2.0-flash-001"'), ["gemini-2.0-flash-001"])
+        self.assertEqual(self.ids('"gemini-2.0-flash"'), ["gemini-2.0-flash"])
+        self.assertEqual(self.ids('"gemini-2.5-pro-preview-03-25"'), ["gemini-2.5-pro-preview-03-25"])
+        self.assertEqual(self.ids('"gemini-embedding-001"'), ["gemini-embedding-001"])
+        self.assertEqual(self.ids("gemini-embedding-001 and embedding-001"),
+                         ["gemini-embedding-001", "embedding-001"])
+
+    def test_dotted_ids_are_not_cut_short(self):
+        self.assertEqual(self.ids('"claude-2.1"'), ["claude-2.1"])
+        self.assertEqual(self.ids("claude-2.0.1"), [])
+
+
+class ProviderFilterTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / "repo"
+        write(self.repo / "app.py", 'a = "gpt-4o"\nb = "claude-sonnet-4-20250514"\n'
+                                    'c = "gemini-2.0-flash-001"\n')
+        self.out = self.base / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def run_report(self, *extra):
+        code, _, err = run_cli(str(self.repo), "--today", "2026-12-16",
+                               "--out-dir", str(self.out), *extra)
+        js = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        return code, js, err
+
+    @staticmethod
+    def providers_found(js):
+        return sorted({f["provider"] for f in js["findings"]})
+
+    def test_default_searches_every_provider(self):
+        code, js, _ = self.run_report()
+        self.assertEqual(code, 1)
+        self.assertEqual(self.providers_found(js), ["anthropic", "google", "openai"])
+
+    def test_each_provider_filter(self):
+        for prov in scan.PROVIDERS:
+            with self.subTest(provider=prov):
+                code, js, _ = self.run_report("--provider", prov)
+                self.assertEqual(code, 1)
+                self.assertEqual(self.providers_found(js), [prov])
+                self.assertEqual(js["finding_count"], 1)
+
+    def test_provider_argument_is_not_case_sensitive(self):
+        _, js, _ = self.run_report("--provider", "Google")
+        self.assertEqual(self.providers_found(js), ["google"])
+
+    def test_unknown_provider_is_an_error(self):
+        code, _, err = run_cli(str(self.repo), "--provider", "mistral", "--out-dir", str(self.out))
+        self.assertEqual(code, 2)
+
+    def test_provider_with_no_ids_in_data_is_an_error(self):
+        data = self.base / "openai_only.json"
+        data.write_text(json.dumps({"models": [{"id": "tts-1", "shutdown_date": "2027-01-06",
+                                                "replacement": "r", "source_url": "u",
+                                                "fetched": "f"}]}), encoding="utf-8")
+        code, _, err = run_cli(str(self.repo), "--data", str(data), "--provider", "google",
+                               "--out-dir", str(self.out))
+        self.assertEqual(code, 2)
+        self.assertIn("no model IDs for provider google", err)
+
+    def test_provider_filter_recorded_in_report_header(self):
+        self.run_report("--provider", "anthropic")
+        md = (self.out / "report.md").read_text(encoding="utf-8")
+        self.assertIn("- Provider filter: anthropic", md)
+
+
+class IgnoreCaseTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "repo"
+        write(self.root / "app.py", 'a = "GPT-4O"\nb = "CLAUDE-SONNET-4-20250514"\n'
+                                    'c = OPENAI_MODEL=O1\n')
+        self.out = self.base / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_default_is_case_sensitive(self):
+        r = scan.scan_tree(self.root, real_models(), D("2026-12-16"))
+        self.assertEqual(r.findings, [])
+
+    def test_ignore_case_maps_matches_to_data_ids(self):
+        r = scan.scan_tree(self.root, real_models(), D("2026-12-16"), ignore_case=True)
+        self.assertEqual(sorted(f.model_id for f in r.findings),
+                         ["claude-sonnet-4-20250514", "gpt-4o", "o1"])
+        self.assertEqual({f.snippet for f in r.findings if f.model_id == "gpt-4o"}, {'a = "GPT-4O"'})
+
+    def test_ignore_case_keeps_word_boundaries(self):
+        write(self.root / "b.py", 'x = "XGPT-4O-MINI-X"\n')
+        r = scan.scan_tree(self.root, real_models(), D("2026-12-16"), ignore_case=True)
+        self.assertFalse(any(f.file == "b.py" for f in r.findings))
+
+    def test_ignore_case_snapshot_is_its_own_id(self):
+        write(self.root / "c.py", 'k = "GPT-4O-mini-2024-07-18"\n')
+        r = scan.scan_tree(self.root, real_models(), D("2026-12-16"), ignore_case=True)
+        self.assertEqual([f.model_id for f in r.findings if f.file == "c.py"],
+                         ["gpt-4o-mini-2024-07-18"])
+
+    def test_ids_differing_only_by_case_are_an_error_with_the_flag(self):
+        models = [model("gpt-4o"), model("GPT-4O")]
+        with self.assertRaises(scan.ToolError):
+            scan.scan_tree(self.root, models, D("2026-12-16"), ignore_case=True)
+        scan.scan_tree(self.root, models, D("2026-12-16"))  # fine without the flag
+
+    def test_cli_flag_and_report_header(self):
+        code_default, _, _ = run_cli(str(self.root), "--today", "2026-12-16", "--out-dir", str(self.out))
+        self.assertEqual(code_default, 0)
+        code_ci, _, _ = run_cli(str(self.root), "--today", "2026-12-16", "--out-dir", str(self.out),
+                                "--ignore-case")
+        self.assertEqual(code_ci, 1)
+        md = (self.out / "report.md").read_text(encoding="utf-8")
+        self.assertIn("- Matching: case-insensitive (--ignore-case)", md)
+
+
+class OpenAIOnlyRegressionTests(unittest.TestCase):
+    """An OpenAI-only tree with a schema v1 data file: the JSON keeps every field.
+    The one addition is the provider field."""
+
+    FINDING_KEYS = ["file", "line", "snippet", "model_id", "shutdown_date", "days_left",
+                    "status", "replacement", "source_url"]
+    SUMMARY_KEYS = ["model_id", "shutdown_date", "days_left", "status", "replacement",
+                    "occurrences", "files"]
+    TOP_KEYS = {"tool_version", "scanned_root", "today", "data_file", "data", "files_scanned",
+                "finding_count", "summary", "findings", "not_scanned", "skipped", "errors"}
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / "repo"
+        write(self.repo / "app.py", 'MODEL = "tts-1"\nOLD = "gpt-4o"\nOLD2 = "gpt-4o"\n')
+        self.data = self.base / "v1.json"
+        src = {"schema_version": 1, "provider": "openai", "source_url": OPENAI_URL,
+               "fetched": "2026-12-16", "fetch_note": "old note", "models": [
+                   {"id": "tts-1", "shutdown_date": "2027-01-06", "notice_date": "2026-10-01",
+                    "replacement": "gpt-realtime-2.1-mini", "section": "upcoming",
+                    "source_url": OPENAI_URL, "fetched": "2026-12-16"},
+                   {"id": "gpt-4o", "shutdown_date": "2027-01-14", "notice_date": "2026-10-14",
+                    "replacement": "gpt-6-luna", "section": "upcoming",
+                    "source_url": OPENAI_URL, "fetched": "2026-12-16"}]}
+        self.data.write_text(json.dumps(src), encoding="utf-8")
+        self.out = self.base / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def report(self, *extra):
+        code, _, _ = run_cli(str(self.repo), "--data", str(self.data), "--today", "2026-12-16",
+                             "--out-dir", str(self.out), *extra)
+        return code, json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+
+    def test_findings_keep_old_fields_and_add_provider(self):
+        code, js = self.report()
+        self.assertEqual(code, 1)
+        self.assertEqual(js["finding_count"], 3)
+        for f in js["findings"]:
+            self.assertEqual(list(f.keys()), self.FINDING_KEYS + ["provider"])
+        self.assertEqual(js["findings"][0], {
+            "file": "app.py", "line": 1, "snippet": 'MODEL = "tts-1"', "model_id": "tts-1",
+            "shutdown_date": "2027-01-06", "days_left": 21, "status": "upcoming",
+            "replacement": "gpt-realtime-2.1-mini", "source_url": OPENAI_URL, "provider": "openai",
+        })
+
+    def test_summary_keeps_old_fields_and_adds_provider(self):
+        _, js = self.report()
+        self.assertEqual(list(js["summary"][0].keys()), self.SUMMARY_KEYS + ["provider"])
+        self.assertEqual(js["summary"][0]["provider"], "openai")
+        self.assertEqual(js["summary"][1]["occurrences"], 2)
+
+    def test_top_level_keys_and_data_section_unchanged(self):
+        _, js = self.report()
+        self.assertEqual(set(js.keys()), self.TOP_KEYS)
+        self.assertEqual(js["data"], {"source_urls": [OPENAI_URL], "fetched": ["2026-12-16"]})
+
+    def test_provider_openai_gives_the_same_findings(self):
+        _, default = self.report()
+        _, filtered = self.report("--provider", "openai")
+        self.assertEqual(default["findings"], filtered["findings"])
+        self.assertEqual(default["summary"], filtered["summary"])
+
+    def test_real_data_default_output_for_openai_tree_has_same_findings(self):
+        # The full data file with its three providers finds the same OpenAI IDs as before.
+        code, _, _ = run_cli(str(self.repo), "--today", "2026-12-16", "--out-dir", str(self.out))
+        js = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(code, 1)
+        self.assertEqual({f["model_id"] for f in js["findings"]}, {"gpt-4o", "tts-1"})
+        self.assertEqual({f["provider"] for f in js["findings"]}, {"openai"})
+
+
+# ---------------------------------------------------------------- release-gate review
+
+# Read from the pages' own Markdown versions on 2026-12-16 (not from the data file).
+# Anthropic: id -> (notice date, retirement date). Google: id -> shutdown date.
+ANTHROPIC_PAGE = {
+    "claude-opus-4-5-20251101": ("2026-11-23", "2027-01-22"),
+    "claude-opus-4-5": ("2026-11-23", "2027-01-22"),
+    "claude-sonnet-4-5-20250929": ("2026-09-30", "2026-11-30"),
+    "claude-sonnet-4-5": ("2026-09-30", "2026-11-30"),
+    "claude-opus-4-1-20250805": ("2026-06-05", "2026-08-05"),
+    "claude-sonnet-4-20250514": ("2026-04-14", "2026-06-15"),
+    "claude-opus-4-20250514": ("2026-04-14", "2026-06-15"),
+    "claude-3-haiku-20240307": ("2026-02-19", "2026-04-20"),
+    "claude-3-5-haiku-20241022": ("2025-12-19", "2026-02-19"),
+    "claude-3-7-sonnet-20250219": ("2025-10-28", "2026-02-19"),
+    "claude-3-5-sonnet-20240620": ("2025-08-13", "2025-10-28"),
+    "claude-3-5-sonnet-20241022": ("2025-08-13", "2025-10-28"),
+    "claude-3-opus-20240229": ("2025-06-30", "2026-01-05"),
+    "claude-2.0": ("2025-01-21", "2025-07-21"),
+    "claude-2.1": ("2025-01-21", "2025-07-21"),
+    "claude-3-sonnet-20240229": ("2025-01-21", "2025-07-21"),
+    "claude-1.0": ("2024-09-04", "2024-11-06"),
+    "claude-1.1": ("2024-09-04", "2024-11-06"),
+    "claude-1.2": ("2024-09-04", "2024-11-06"),
+    "claude-1.3": ("2024-09-04", "2024-11-06"),
+    "claude-instant-1.0": ("2024-09-04", "2024-11-06"),
+    "claude-instant-1.1": ("2024-09-04", "2024-11-06"),
+    "claude-instant-1.2": ("2024-09-04", "2024-11-06"),
+}
+GOOGLE_PAGE = {
+    "gemini-4-argon": "2026-12-15",
+    "gemini-3.1-flash-lite": "2027-05-07",
+    "gemini-3.1-flash-tts-preview": "2026-12-18",
+    "gemini-3-pro-preview": "2026-03-09",
+    "gemini-3.1-flash-lite-preview": "2026-05-25",
+    "gemini-2.5-pro": "2026-12-01",
+    "gemini-2.5-computer-use-preview-10-2025": "2026-07-28",
+    "gemini-2.5-pro-preview-03-25": "2025-12-02",
+    "gemini-2.5-pro-preview-05-06": "2025-12-02",
+    "gemini-2.5-pro-preview-06-05": "2025-12-02",
+    "gemini-2.5-flash": "2026-12-01",
+    "gemini-2.5-flash-lite-preview-09-2025": "2026-03-31",
+    "gemini-2.5-flash-preview-05-20": "2025-11-18",
+    "gemini-2.5-flash-preview-09-2025": "2026-02-17",
+    "gemini-2.0-flash": "2026-06-01",
+    "gemini-2.0-flash-001": "2026-06-01",
+    "gemini-2.0-flash-lite": "2026-06-01",
+    "gemini-2.0-flash-lite-001": "2026-06-01",
+    "gemini-2.0-flash-lite-preview": "2025-12-09",
+    "gemini-2.0-flash-lite-preview-02-05": "2025-12-09",
+    "gemini-2.5-flash-native-audio-preview-12-2025": "2027-03-31",
+    "gemini-live-2.5-flash-preview": "2025-12-09",
+    "gemini-2.0-flash-live-001": "2025-12-09",
+    "gemini-2.5-flash-preview-tts": "2026-12-18",
+    "gemini-2.5-pro-preview-tts": "2026-12-18",
+    "gemini-embedding-001": "2028-05-14",
+    "gemini-embedding-2-preview": "2026-11-06",
+    "text-embedding-004": "2026-01-14",
+    "embedding-001": "2025-10-30",
+    "embedding-gecko-001": "2025-10-30",
+    "gemini-embedding-exp": "2025-10-30",
+    "gemini-embedding-exp-03-07": "2025-10-30",
+    "gemini-2.5-flash-image": "2027-03-15",
+    "gemini-3.1-flash-image-preview": "2026-06-25",
+    "gemini-3-pro-image-preview": "2026-06-25",
+    "gemini-2.5-flash-image-preview": "2026-01-15",
+    "gemini-2.0-flash-preview-image-generation": "2025-11-14",
+    "imagen-4.0-generate-001": "2026-08-17",
+    "imagen-4.0-ultra-generate-001": "2026-08-17",
+    "imagen-4.0-fast-generate-001": "2026-08-17",
+    "imagen-4.0-generate-preview-06-06": "2026-02-17",
+    "imagen-4.0-ultra-generate-preview-06-06": "2026-02-17",
+    "imagen-3.0-generate-002": "2025-11-10",
+    "veo-3.1-lite-generate-preview": "2026-10-22",
+    "veo-3.1-generate-preview": "2026-10-22",
+    "veo-3.1-fast-generate-preview": "2026-10-22",
+    "veo-3.0-generate-001": "2026-06-30",
+    "veo-3.0-fast-generate-001": "2026-06-30",
+    "veo-2.0-generate-001": "2026-06-30",
+    "veo-3.0-generate-preview": "2025-11-12",
+    "veo-3.0-fast-generate-preview": "2025-11-12",
+    "gemini-omni-1.1-flash": "2026-12-10",
+    "gemini-omni-flash-preview": "2026-10-22",
+    "lyria-realtime-exp": "2026-12-15",
+    "gemini-robotics-er-1.6-preview": "2026-08-31",
+    "gemini-robotics-er-1.5-preview": "2026-04-30",
+    "deep-research-pro-preview-12-2025": "2026-10-23",
+    "antigravity-preview-05-2026": "2026-10-05",
+}
+
+
+class PageCheckedDataTests(unittest.TestCase):
+    """Every Anthropic and Google row, against tables read from the pages themselves."""
+
+    def test_anthropic_rows_match_the_page(self):
+        got = {m.id: (m.notice_date, m.shutdown_date.isoformat())
+               for m in real_models() if m.provider == "anthropic"}
+        self.assertEqual(got, ANTHROPIC_PAGE)
+
+    def test_google_rows_match_the_page(self):
+        rows = [m for m in real_models() if m.provider == "google"]
+        self.assertEqual({m.id: m.shutdown_date.isoformat() for m in rows}, GOOGLE_PAGE)
+        self.assertTrue(all(m.notice_date is None for m in rows))
+
+    def test_section_agrees_with_the_fetch_date(self):
+        for m in real_models():
+            if m.provider in ("anthropic", "google"):
+                want = "past" if m.shutdown_date < D(m.fetched) else "upcoming"
+                self.assertEqual(m.section, want, m.id)
+
+    def test_notes_and_docs_do_not_say_the_data_is_unchecked(self):
+        raw = json.loads(scan.DEFAULT_DATA.read_text(encoding="utf-8"))
+        texts = [raw["provider_notes"]["anthropic"], raw["provider_notes"]["google"],
+                 (ROOT / "README.md").read_text(encoding="utf-8"),
+                 (ROOT / "CHANGELOG.md").read_text(encoding="utf-8")]
+        for text in texts:
+            self.assertNotIn("not yet re-checked", text)
+            self.assertNotIn("yet been re-checked", text)
+        self.assertIn("earliest possible", raw["provider_notes"]["google"])
+
+
+class AdversarialMatchingTests(unittest.TestCase):
+    """Aliases, longer names, partner-platform spellings, and the two new flags together."""
+
+    def setUp(self):
+        self.models = real_models()
+
+    def ids(self, line, ignore_case=False, provider=None):
+        models = [m for m in self.models if provider in (None, m.provider)]
+        by = {m.id.lower(): m.id for m in models}
+        found = scan.find_ids(line, scan.build_matcher(models, ignore_case))
+        return [by[mid.lower()] if ignore_case else mid for _, _, mid in found]
+
+    def test_alias_and_dated_id_on_one_line(self):
+        self.assertEqual(self.ids('a="claude-opus-4-5"; b="claude-opus-4-5-20251101"'),
+                         ["claude-opus-4-5", "claude-opus-4-5-20251101"])
+
+    def test_id_inside_a_longer_name_is_not_reported(self):
+        # gemini-2.5-flash-lite is not deprecated; the others are not IDs at all.
+        line = ("gemini-2.5-flash-lite gemini-2.5-flash-preview-04-17 claude-opus-4-5-20251101-beta "
+                "my-claude-2.1 claude-2.10 gemini-2.0-flash-0019 text-embedding-0040")
+        self.assertEqual(self.ids(line), [])
+        self.assertEqual(self.ids(line, ignore_case=True), [])
+
+    def test_bedrock_ids_are_not_reported(self):
+        line = ("anthropic.claude-3-haiku-20240307-v1:0 us.anthropic.claude-sonnet-4-5-20250929-v1:0 "
+                "arn:aws:bedrock:us-east-1::foundation-model/anthropic.claude-opus-4-5-20251101-v1:0")
+        self.assertEqual(self.ids(line), [])
+
+    def test_vertex_at_ids_match_only_through_an_undated_alias(self):
+        self.assertEqual(self.ids("claude-3-haiku@20240307"), [])
+        self.assertEqual(self.ids("claude-opus-4-5@20251101 claude-sonnet-4-5@20250929"),
+                         ["claude-opus-4-5", "claude-sonnet-4-5"])
+
+    def test_provider_prefixes_and_resource_paths(self):
+        self.assertEqual(self.ids("anthropic/claude-3-haiku-20240307 gemini/gemini-2.0-flash"),
+                         ["claude-3-haiku-20240307", "gemini-2.0-flash"])
+        self.assertEqual(
+            self.ids("publishers/google/models/gemini-2.0-flash-001:generateContent models/gemini-2.5-pro"),
+            ["gemini-2.0-flash-001", "gemini-2.5-pro"])
+
+    def test_underscore_spellings_are_not_ids(self):
+        self.assertEqual(self.ids("claude_opus_4_5 CLAUDE_2_1 gemini-2.5-pro_latest x-gemini-2.5-pro",
+                                  ignore_case=True), [])
+
+    def test_provider_filter_on_a_mixed_line(self):
+        line = "gpt-4o-mini claude-2.1 gemini-2.5-pro text-embedding-004 text-embedding-ada-002"
+        # text-embedding-ada-002 is not on the OpenAI page, so no provider reports it.
+        self.assertEqual(self.ids(line, provider="openai"), ["gpt-4o-mini"])
+        self.assertEqual(self.ids(line, provider="anthropic"), ["claude-2.1"])
+        self.assertEqual(self.ids(line, provider="google"), ["gemini-2.5-pro", "text-embedding-004"])
+
+    def test_ignore_case_with_provider_filter(self):
+        line = "CLAUDE-2.1 GEMINI-2.5-PRO GPT-4O-MINI Claude-Opus-4-5-20251101"
+        self.assertEqual(self.ids(line, ignore_case=True, provider="anthropic"),
+                         ["claude-2.1", "claude-opus-4-5-20251101"])
+        self.assertEqual(self.ids(line, provider="anthropic"), [])
+        self.assertEqual(self.ids(line, ignore_case=True),
+                         ["claude-2.1", "gemini-2.5-pro", "gpt-4o-mini", "claude-opus-4-5-20251101"])
+
+    def test_ignore_case_also_applies_to_quoted_short_ids(self):
+        # Documented in the README: a quoted name such as "Ada" is reported with the flag.
+        self.assertEqual(self.ids('name = "Ada"'), [])
+        self.assertEqual(self.ids('name = "Ada"', ignore_case=True), ["ada"])
+        self.assertEqual(self.ids("x = Ada", ignore_case=True), [])
+
+    def test_no_real_ids_differ_only_by_case(self):
+        lowered = [m.id.lower() for m in self.models]
+        self.assertEqual(len(lowered), len(set(lowered)))
+
+
+class IgnoreCaseLookAlikeTests(unittest.TestCase):
+    """re.IGNORECASE folds a few non-ASCII letters onto ASCII ones. That text is not an ID,
+    and it used to end the run with a KeyError."""
+
+    LINES = ('a = "gemini-2.0-fla\u017fh"\n'          # long s
+             'b = "claude-\u0131nstant-1.2"\n'         # dotless i
+             'c = "CLAUDE-\u0130NSTANT-1.2"\n'         # dotted capital I
+             'd = "gpt-4o-mini"\n')
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.root = self.base / "repo"
+        write(self.root / "app.py", self.LINES)
+        self.out = self.base / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def test_look_alike_letters_are_skipped_not_fatal(self):
+        r = scan.scan_tree(self.root, real_models(), D("2026-12-16"), ignore_case=True)
+        self.assertEqual([(f.model_id, f.line) for f in r.findings], [("gpt-4o-mini", 4)])
+
+    def test_cli_does_not_crash(self):
+        code, out, err = run_cli(str(self.root), "--today", "2026-12-16", "--out-dir", str(self.out),
+                                 "--ignore-case")
+        self.assertEqual(code, 1)
+        self.assertNotIn("Traceback", err)
+        js = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(js["finding_count"], 1)
+
+    def test_only_look_alikes_is_a_clean_run(self):
+        write(self.root / "app.py", 'a = "gemini-2.0-fla\u017fh"\n')
+        code, _, _ = run_cli(str(self.root), "--today", "2026-12-16", "--out-dir", str(self.out),
+                             "--ignore-case")
+        self.assertEqual(code, 0)
+
+
+class ReportCaveatTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.base = Path(self.tmp.name)
+        self.repo = self.base / "repo"
+        write(self.repo / "app.py", 'a = "gpt-4o"\nc = "gemini-2.5-flash-image"\n')
+        self.out = self.base / "out"
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def markdown(self, *extra):
+        run_cli(str(self.repo), "--today", "2026-12-16", "--out-dir", str(self.out), *extra)
+        return (self.out / "report.md").read_text(encoding="utf-8")
+
+    def test_google_note_when_google_ids_are_searched(self):
+        for extra in ((), ("--provider", "google")):
+            md = self.markdown(*extra)
+            self.assertIn("Google lists the earliest possible shutdown date", md)
+            self.assertIn("not Vertex AI", md)
+
+    def test_no_google_note_for_other_providers(self):
+        for prov in ("openai", "anthropic"):
+            md = self.markdown("--provider", prov)
+            self.assertNotIn("Google lists", md)
+            self.assertIn("Partner platforms (Amazon Bedrock, Vertex AI) set their own schedules", md)
+
+    def test_json_source_urls_follow_the_provider_filter(self):
+        run_cli(str(self.repo), "--today", "2026-12-16", "--out-dir", str(self.out))
+        js = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(js["data"]["source_urls"], sorted([OPENAI_URL, ANTHROPIC_URL, GOOGLE_URL]))
+        run_cli(str(self.repo), "--today", "2026-12-16", "--out-dir", str(self.out), "--provider", "openai")
+        js = json.loads((self.out / "report.json").read_text(encoding="utf-8"))
+        self.assertEqual(js["data"]["source_urls"], [OPENAI_URL])
+
+    def test_readme_states_the_same_caveats(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        for phrase in ("earliest possible dates", "Vertex AI has its own schedule",
+                       "anthropic.claude-3-haiku-20240307-v1:0", "claude-opus-4-5@20251101",
+                       '`"Ada"`', "`data.source_urls` lists the source page of every provider"):
+            self.assertIn(phrase, readme)
+
+    def test_readme_names_the_rerouted_gemini_ids(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        ids = {m.id for m in real_models() if m.provider == "google"}
+        for mid in ("gemini-4-argon", "gemini-2.5-pro", "gemini-2.5-flash",
+                    "gemini-embedding-2-preview", "gemini-omni-1.1-flash"):
+            self.assertIn(f"`{mid}`", readme)
+            self.assertIn(mid, ids)
 
 
 if __name__ == "__main__":

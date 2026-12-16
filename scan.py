@@ -20,8 +20,12 @@ import sys
 from dataclasses import dataclass, field
 from pathlib import Path
 
-TOOL_VERSION = "1.1.0"
+TOOL_VERSION = "1.2.0"
 HERE = Path(__file__).resolve().parent
+# Providers in the data file. A model record without a "provider" field is OpenAI (schema v1).
+PROVIDERS = ("openai", "anthropic", "google")
+PROVIDER_CHOICES = PROVIDERS + ("all",)
+LEGACY_PROVIDER = "openai"
 DEFAULT_DATA = HERE / "data" / "retirements.json"
 DEFAULT_OUT_DIR = "model-retirement-report"
 MAX_BYTES = 2 * 1024 * 1024
@@ -123,6 +127,7 @@ class Finding:
     status: str
     replacement: str
     source_url: str
+    provider: str = LEGACY_PROVIDER
 
 
 @dataclass
@@ -130,6 +135,10 @@ class ScanResult:
     root: str
     today: dt.date
     findings: list[Finding] = field(default_factory=list)
+    # One entry per provider scanned: provider, source_url, fetched, count of IDs.
+    providers: list[dict] = field(default_factory=list)
+    ignore_case: bool = False
+    provider_filter: str = "all"
     files_scanned: int = 0
     skipped: list[dict] = field(default_factory=list)
     errors: list[dict] = field(default_factory=list)
@@ -171,6 +180,9 @@ def load_models(path: Path) -> list[Model]:
             shutdown = dt.date.fromisoformat(str(item.get("shutdown_date")))
         except ValueError:
             raise ToolError(f"models[{n}] ({mid}) has a bad shutdown_date")
+        provider = item.get("provider", LEGACY_PROVIDER)
+        if not isinstance(provider, str) or not provider.strip():
+            raise ToolError(f"models[{n}] ({mid}) has a bad provider")
         models.append(Model(
             id=mid,
             shutdown_date=shutdown,
@@ -178,7 +190,7 @@ def load_models(path: Path) -> list[Model]:
             source_url=str(item.get("source_url", "")),
             fetched=str(item.get("fetched", "")),
             notice_date=item.get("notice_date"),
-            provider=str(item.get("provider", "")),
+            provider=provider.strip().lower(),
             section=str(item.get("section", "")),
         ))
     return models
@@ -199,13 +211,16 @@ def is_short_id(mid: str) -> bool:
     return len(mid) < SHORT_ID_LEN or mid in LEGACY_SHORT_IDS
 
 
-def build_matcher(models: list[Model]) -> re.Pattern:
+def build_matcher(models: list[Model], ignore_case: bool = False) -> re.Pattern:
     """One compiled pattern with four named alternatives:
 
     - long: a whole-token id (longest first, so the longest id wins).
     - q: a short id that is exactly a quoted string literal.
     - k: a short id that is the value of a model-like key (model, engine, deployment ...).
     - f: a short id that follows a model-like command-line flag (--model o3).
+
+    With ignore_case, the ids match regardless of letter case (see scan_tree for
+    how a match is mapped back to its data id).
     """
     ids = {m.id for m in models}
     longs = sorted((i for i in ids if not is_short_id(i)), key=lambda s: (-len(s), s))
@@ -221,7 +236,8 @@ def build_matcher(models: list[Model]) -> re.Pattern:
         parts.append(r"(?i:" + MODEL_FLAG + r")(?P<f>" + alt + r")(?![" + ID_CHAR + r"])(?!\.[A-Za-z0-9])")
     if not parts:
         return re.compile(r"(?!x)x")  # matches nothing
-    return re.compile("|".join("(?:" + p + ")" for p in parts))
+    flags = re.IGNORECASE if ignore_case else 0
+    return re.compile("|".join("(?:" + p + ")" for p in parts), flags)
 
 
 def find_ids(line: str, matcher: re.Pattern) -> list[tuple[int, int, str]]:
@@ -459,16 +475,46 @@ def _status(days_left: int) -> str:
     return "already retired" if days_left < 0 else "upcoming"
 
 
+def provider_summary(models: list[Model]) -> list[dict]:
+    """One row per provider: its source URLs, fetch dates and number of IDs."""
+    rows: dict[str, dict] = {}
+    for m in models:
+        row = rows.setdefault(m.provider, {"provider": m.provider, "source_urls": set(),
+                                           "fetched": set(), "ids": 0})
+        if m.source_url:
+            row["source_urls"].add(m.source_url)
+        if m.fetched:
+            row["fetched"].add(m.fetched)
+        row["ids"] += 1
+    out = []
+    for name in sorted(rows):
+        row = rows[name]
+        out.append({"provider": name, "source_urls": sorted(row["source_urls"]),
+                    "fetched": sorted(row["fetched"]), "ids": row["ids"]})
+    return out
+
+
 def scan_tree(root: Path, models: list[Model], today: dt.date,
-              out_dir: Path | None = None) -> ScanResult:
+              out_dir: Path | None = None, ignore_case: bool = False) -> ScanResult:
     root = root.resolve()
     result = ScanResult(
         root=str(root), today=today,
         data_sources=sorted({m.source_url for m in models if m.source_url}),
         data_fetched=sorted({m.fetched for m in models if m.fetched}),
+        providers=provider_summary(models),
+        ignore_case=ignore_case,
     )
-    matcher = build_matcher(models)
-    by_id = {m.id: m for m in models}
+    matcher = build_matcher(models, ignore_case)
+    if ignore_case:
+        # Ids that differ only by letter case would make a match ambiguous.
+        by_key: dict[str, Model] = {}
+        for m in models:
+            if m.id.lower() in by_key:
+                raise ToolError(f"ids differ only by case, so --ignore-case cannot tell them apart: "
+                                f"{by_key[m.id.lower()].id}, {m.id}")
+            by_key[m.id.lower()] = m
+    else:
+        by_key = {m.id: m for m in models}
     for path, rel in _walk(root, out_dir.resolve() if out_dir else None, result):
         try:
             text = _read_text(path)
@@ -484,20 +530,26 @@ def scan_tree(root: Path, models: list[Model], today: dt.date,
         for lineno, line in enumerate(text.splitlines(), 1):
             masked = None  # one masking pass per line, however many ids it holds
             for start, end, mid in find_ids(line, matcher):
+                model = by_key.get(mid.lower() if ignore_case else mid)
+                if model is None:
+                    # --ignore-case also folds a few non-ASCII look-alikes (long s, dotless i,
+                    # dotted capital I) onto ASCII letters. Text spelled with one of them is
+                    # not a model ID, so it is not reported.
+                    continue
                 if masked is None:
                     masked = mask_secrets(line.strip())
-                model = by_id[mid]
                 days_left = (model.shutdown_date - today).days
                 result.findings.append(Finding(
                     file=rel,
                     line=lineno,
                     snippet=make_snippet(line, start, end, masked),
-                    model_id=mid,
+                    model_id=model.id,
                     shutdown_date=model.shutdown_date.isoformat(),
                     days_left=days_left,
                     status=_status(days_left),
                     replacement=model.replacement,
                     source_url=model.source_url,
+                    provider=model.provider,
                 ))
     result.findings.sort(key=lambda f: (f.shutdown_date, f.model_id, f.file, f.line))
     return result
@@ -510,6 +562,7 @@ def summarise(result: ScanResult) -> list[dict]:
             "model_id": f.model_id, "shutdown_date": f.shutdown_date,
             "days_left": f.days_left, "status": f.status,
             "replacement": f.replacement, "occurrences": 0, "files": set(),
+            "provider": f.provider,
         })
         g["occurrences"] += 1
         g["files"].add(f.file)
@@ -587,8 +640,15 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
     out = []
     out.append("# Model retirement scan\n")
     out.append(f"- Scanned: `{result.root}`")
-    out.append(f"- Data source: {', '.join(result.data_sources) or 'unknown'}")
-    out.append(f"- Data fetched: {', '.join(result.data_fetched) or 'unknown'}")
+    out.append("- Data sources (provider, URL, fetched date, IDs in the data):")
+    if result.providers:
+        for p in result.providers:
+            out.append(f"  - {p['provider']}: {', '.join(p['source_urls']) or 'unknown'}, "
+                       f"fetched {', '.join(p['fetched']) or 'unknown'}, {p['ids']} IDs")
+    else:
+        out.append("  - unknown")
+    out.append(f"- Provider filter: {result.provider_filter}")
+    out.append(f"- Matching: {'case-insensitive (--ignore-case)' if result.ignore_case else 'case-sensitive'}")
     out.append(f"- Date used for days left: {result.today.isoformat()}")
     out.append(f"- Files scanned: {result.files_scanned}")
     out.append(f"- Files not scanned: {not_scanned_total(result)} (see Not scanned)")
@@ -600,21 +660,21 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
     if not summary:
         out.append("No retiring model IDs found.\n")
     else:
-        out.append("| Model ID | Shutdown | Days left | Status | Replacement | Occurrences | Files |")
-        out.append("|---|---|---|---|---|---|---|")
+        out.append("| Model ID | Provider | Shutdown | Days left | Status | Replacement | Occurrences | Files |")
+        out.append("|---|---|---|---|---|---|---|---|")
         for g in summary:
             out.append(
-                f"| `{g['model_id']}` | {g['shutdown_date']} | {g['days_left']} | {g['status']} | "
+                f"| `{g['model_id']}` | {g['provider']} | {g['shutdown_date']} | {g['days_left']} | {g['status']} | "
                 f"{_cell(g['replacement'])} | {g['occurrences']} | {g['files']} |"
             )
         out.append("")
     out.append("## Findings\n")
     if result.findings:
-        out.append("| File | Line | Model ID | Shutdown | Days left | Replacement | Snippet |")
-        out.append("|---|---|---|---|---|---|---|")
+        out.append("| File | Line | Model ID | Provider | Shutdown | Days left | Replacement | Snippet |")
+        out.append("|---|---|---|---|---|---|---|---|")
         for f in result.findings:
             out.append(
-                f"| `{_cell(f.file)}` | {f.line} | `{f.model_id}` | {f.shutdown_date} | "
+                f"| `{_cell(f.file)}` | {f.line} | `{f.model_id}` | {f.provider} | {f.shutdown_date} | "
                 f"{f.days_left} | {_cell(f.replacement)} | `{_cell(f.snippet)}` |"
             )
         out.append("")
@@ -627,10 +687,16 @@ def render_markdown(result: ScanResult, data_path: Path) -> str:
         out.append("")
     out.extend(_not_scanned_md(result))
     out.append("## Notes\n")
-    out.append("- Matching is by exact model ID with word boundaries. The longest ID wins.")
+    out.append("- Matching is by exact model ID with word boundaries. The longest ID wins. Matching is case-sensitive unless --ignore-case is given.")
     out.append("- Short legacy IDs (ada, babbage, curie, davinci, o1, o3 and any ID under 5 characters) count only inside a quoted string, after a model-like key, or after a flag such as --model.")
     out.append("- Secrets in snippets are masked. Review the source file before sharing this report.")
     out.append("- Dates come from the data file, which records the source page and fetch date.")
+    if any(p["provider"] == "google" for p in result.providers):
+        out.append("- Google lists the earliest possible shutdown date, so the real date can be later. "
+                   "For some Gemini IDs, Google sends calls to the replacement model instead of "
+                   "failing them. The dates are for the Gemini API, not Vertex AI.")
+    out.append("- Dates are for the provider's own API. Partner platforms (Amazon Bedrock, Vertex AI) "
+               "set their own schedules, and their ID spellings are mostly not matched.")
     out.append("- Deployment names and aliases are not detected.")
     out.append("- This tool does not test your code. Run your own tests after any change.\n")
     return "\n".join(out)
@@ -650,6 +716,11 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--fail-within", type=int, default=None, metavar="DAYS",
                         help="exit 1 only for findings due within DAYS of --today, or already retired "
                              "(for CI gates). Default: exit 1 for any finding.")
+    parser.add_argument("--provider", type=str.lower, choices=PROVIDER_CHOICES, default="all",
+                        help="only search the IDs of this provider: openai, anthropic, google or all "
+                             "(default: all)")
+    parser.add_argument("--ignore-case", action="store_true",
+                        help="match IDs regardless of letter case (default: case-sensitive)")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -662,9 +733,14 @@ def main(argv: list[str] | None = None) -> int:
             raise ToolError(f"not a directory: {args.path}")
         data_path = Path(args.data).expanduser()
         models = load_models(data_path)
+        if args.provider != "all":
+            models = [m for m in models if m.provider == args.provider]
+            if not models:
+                raise ToolError(f"the data file has no model IDs for provider {args.provider}")
         today = parse_today(args.today)
         out_dir = Path(args.out_dir).expanduser().resolve()
-        result = scan_tree(root, models, today, out_dir=out_dir)
+        result = scan_tree(root, models, today, out_dir=out_dir, ignore_case=args.ignore_case)
+        result.provider_filter = args.provider
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "report.md").write_text(render_markdown(result, data_path), encoding="utf-8")
         (out_dir / "report.json").write_text(render_json(result, data_path), encoding="utf-8")

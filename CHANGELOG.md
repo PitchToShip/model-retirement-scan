@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.0
+
+- Anthropic and Google Gemini model retirements are covered, alongside OpenAI. The data file now has 254 IDs: 173 OpenAI, 23 Anthropic (from platform.claude.com, which docs.anthropic.com redirects to) and 58 Google Gemini (from aistudio.google.com, which ai.google.dev redirects to). All were fetched 2026-12-16 and re-checked the same day against each page's own Markdown version. Google lists the earliest possible shutdown dates.
+- Each model record has a `provider` field. Records without one are read as OpenAI, so schema v1 data files still load. Findings and summary rows in both reports carry `provider`. The report header lists each provider's source URL, fetched date and ID count.
+- New `--provider` option (`openai`, `anthropic`, `google`, `all`; default `all`). The name is not case-sensitive. A provider with no IDs in the data file is an error.
+- New `--ignore-case` flag. Matching is case-insensitive only when it is given; the default is unchanged.
+- `data.source_urls` in `report.json` lists the source page of every provider searched (three by default, one with `--provider`).
+- Report notes say that Google's dates are the earliest possible ones and that partner platforms set their own schedules.
+- Data file `schema_version` is 2, with a `provider_notes` object (one note per provider) in place of the top-level OpenAI-only source fields.
+
 ## 1.1.0
 
 - Short legacy IDs (`ada`, `babbage`, `curie`, `davinci`, `o1`, `o3`, and any ID under 5 characters) are reported only as a quoted string literal or as the value of a model-like key (`model`, `model_name`, `engine`, `deployment`, `MODEL=` style). Bare words and variable names no longer match.
