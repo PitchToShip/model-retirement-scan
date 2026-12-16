@@ -94,3 +94,22 @@ jobs:
           test -f retiring-report/report.md
           grep -q "gpt-4o-mini" retiring-report/report.md
           echo "retiring sample: $FINDINGS finding(s), as expected"
+
+  # Runs the migration kit end to end on the committed fixtures, offline: Azure IaC scan,
+  # az inventory, a replay-only regression compare, and the hand-over report.
+  migkit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      - name: Kit commands run offline
+        run: |
+          set +e
+          python3 migkit.py --version || exit 1
+          python3 scan.py tests/fixtures/azure --today 2026-12-16 --out-dir out/scan; test $? -le 1 || exit 1
+          python3 migkit.py azure-iac tests/fixtures/azure --today 2026-12-16 --out-dir out/azure; test $? -eq 1 || exit 1
+          python3 migkit.py azure-inventory tests/fixtures/azure/inventory/az-deployments.json --today 2026-12-16 --out-dir out/inv; test $? -eq 1 || exit 1
+          python3 migkit.py report --scan out/scan/report.json --azure out/azure/azure-report.json --azure out/inv/azure-report.json --today 2026-12-16 --out-dir out/handover || exit 1
+          test -s out/handover/handover.md || exit 1
