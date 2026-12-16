@@ -1,0 +1,1859 @@
+{
+  "schema_version": 1,
+  "source_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule",
+  "lifecycle_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirements",
+  "fetched": "2026-12-16",
+  "page_updated_at": "2026-12-16T01:08:00Z",
+  "page_sha256": "a2d9cd87042f73de0aeaa8265c1c346eb7f7693ffeeace02208e00d7274a112c",
+  "rules": {
+    "auto_upgrade": "Lifecycle page (fetched the same day): for Global Standard, Data Zone Standard and Standard deployment types, Microsoft manages automatic upgrades when a model version is retired. Provisioned deployments are NOT auto-upgraded; Provisioned customers must migrate by hand. For gpt-4o 2024-05-13 the shared retirement date does not imply automatic upgrades for Global Batch. Batch deployments follow side-by-side migration. Priority Processing upgrades like Standard.",
+    "version_upgrade_option": "versionUpgradeOption on a deployment: OnceNewDefaultVersionAvailable, OnceCurrentVersionExpired, or NoAutoUpgrade (never auto-upgrade: the deployment stops working at retirement).",
+    "retired": "Retired model versions return 410 Gone for all inference requests.",
+    "extensions": "Microsoft states retirement dates are not extendable."
+  },
+  "footnotes": {
+    "Foundry Models sold by Azure / Azure OpenAI:2": "All active customer-facing base-model inference offers for gpt-4o version 2024-05-13 in Azure public cloud retire on January 14, 2027, in all applicable regions. These offers include Global Standard, Data Zone Standard, Regional Provisioned, Global Provisioned, Data Zone Provisioned, and Global Batch. Regional Standard deployments retired on March 31, 2026; that date is unchanged.",
+    "Foundry Models sold by Azure / Azure OpenAI:3": "April 14, 2027 applies to all active customer-facing base-model inference offers in all applicable regions in Azure public cloud for gpt-4o versions 2024-08-06 and 2024-11-20, gpt-4o-mini version 2024-07-18, and gpt-4.1-mini version 2025-04-14. Already-retired Regional Standard deployments remain retired. For fine-tuning training and deployment retirement dates, see the separate schedules below.",
+    "Foundry Models sold by Azure / Azure OpenAI:4": "The listed replacement applies where gpt-5.6-sol or gpt-5.6-terra is available for your deployment type and region. These models aren't offered for Batch or Regional Standard deployments, and gpt-5.6-sol has limited Global Provisioned coverage. If the listed replacement isn't available, consider these starting points. They aren't tested equivalents, so evaluate them with your workload before you migrate: Global Batch and US Data Zone Batch : gpt-5.4 (2026-03-05) or gpt-5.4-mini (2026-03-17). EU Data Zone Batch : gpt-4.1 or gpt-4.1-mini (2025-04-14). Regional Standard : gpt-5.1 (2025-11-13), where available. Global Provisioned and Regional Provisioned : Check availability for your region.",
+    "Foundry Models sold by Azure / Azure OpenAI:5": "See Azure Speech to text .",
+    "Foundry Models sold by Azure / Azure OpenAI:6": "See Azure Text to speech .",
+    "Foundry Models sold by Azure / Azure OpenAI:7": "See High-definition voices in Azure Speech .",
+    "Foundry Models sold by Azure / Azure OpenAI:8": "See MAI-Voice in Azure Speech .",
+    "Foundry Models sold by Azure / Azure OpenAI:1": "For existing customers only. Otherwise, training retirement occurs at base model retirement.",
+    "Foundry Models sold by Azure / Cohere:1": "Available through the Hugging Face collection, for managed compute deployment."
+  },
+  "models": [
+    {
+      "name": "codex-mini",
+      "version": "2025-05-16",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-17",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-4.1",
+      "version": "2025-04-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-04-14",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-4.1-mini",
+      "version": "2025-04-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-04-14",
+      "replacement": null,
+      "footnotes": [
+        3
+      ]
+    },
+    {
+      "name": "gpt-4.1-nano",
+      "version": "2025-04-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-04-14",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-4o",
+      "version": "2024-05-13",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-01-14",
+      "replacement": "gpt-5.1 (2025-11-13)",
+      "footnotes": [
+        2
+      ]
+    },
+    {
+      "name": "gpt-4o",
+      "version": "2024-08-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-04-14",
+      "replacement": "gpt-5.1",
+      "footnotes": [
+        3
+      ]
+    },
+    {
+      "name": "gpt-4o",
+      "version": "2024-11-20",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Legacy",
+      "retirement_date": "2027-04-14",
+      "replacement": "gpt-5.1",
+      "footnotes": [
+        3
+      ]
+    },
+    {
+      "name": "gpt-4o-mini",
+      "version": "2024-07-18",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-04-14",
+      "replacement": null,
+      "footnotes": [
+        3
+      ]
+    },
+    {
+      "name": "gpt-4o-mini-transcribe",
+      "version": "2025-03-20",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-20",
+      "replacement": "gpt-live-transcribe, gpt-transcribe, Azure Transcribe, Azure LLM Speech, MAI-Transcribe-2.5",
+      "footnotes": [
+        5
+      ]
+    },
+    {
+      "name": "gpt-4o-mini-transcribe",
+      "version": "2025-12-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-15",
+      "replacement": "gpt-transcribe, gpt-live-transcribe, Azure Transcribe, Azure LLM Speech, MAI-Transcribe-2.5",
+      "footnotes": [
+        5
+      ]
+    },
+    {
+      "name": "gpt-4o-mini-tts",
+      "version": "2025-03-20",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-20",
+      "replacement": "Azure Text to speech, Azure Speech DragonHD, Azure Speech DragonHDOmni, MAI-Voice-2.1, MAI-Voice-2.1-Flash",
+      "footnotes": [
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "name": "gpt-4o-mini-tts",
+      "version": "2025-12-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-15",
+      "replacement": "Azure Text to speech, Azure Speech DragonHD, Azure Speech DragonHDOmni, MAI-Voice-2.1, MAI-Voice-2.1-Flash",
+      "footnotes": [
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "name": "gpt-4o-transcribe",
+      "version": "2025-03-20",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-26",
+      "replacement": "gpt-transcribe, gpt-live-transcribe, Azure LLM Speech, MAI-Transcribe-2.5",
+      "footnotes": [
+        5
+      ]
+    },
+    {
+      "name": "gpt-4o-transcribe-diarize",
+      "version": "2025-10-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-04-15",
+      "replacement": "Azure Transcribe, Azure LLM Speech, MAI-Transcribe-2.5 (with diarization enabled)",
+      "footnotes": [
+        5
+      ]
+    },
+    {
+      "name": "gpt-5",
+      "version": "2025-08-07",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5-codex",
+      "version": "2025-09-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-03-17",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5-mini",
+      "version": "2025-08-07",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-13",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5-nano",
+      "version": "2025-08-07",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5-pro",
+      "version": "2025-10-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-04-07",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.1",
+      "version": "2025-11-13",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-13",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.1-codex",
+      "version": "2025-11-13",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-15",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.1-codex-max",
+      "version": "2025-12-04",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-18",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.1-codex-mini",
+      "version": "2025-11-13",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-15",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.2",
+      "version": "2025-12-11",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-08",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.2-codex",
+      "version": "2026-01-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-13",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.3-codex",
+      "version": "2026-02-24",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-24",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.4",
+      "version": "2026-03-05",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-02",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.4-mini",
+      "version": "2026-03-17",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-21",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.4-nano",
+      "version": "2026-03-17",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-21",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.4-pro",
+      "version": "2026-03-05",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-07",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.5",
+      "version": "2026-04-24",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-10-26",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.6-luna",
+      "version": "2026-07-09",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-01-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.6-sol",
+      "version": "2026-07-09",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-01-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-5.6-terra",
+      "version": "2026-07-09",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-01-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-6-astra",
+      "version": "2026-09-03",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-01-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-6-luna",
+      "version": "2026-09-22",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-03-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-6-sol",
+      "version": "2026-09-22",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-03-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-6.1-sol",
+      "version": "2026-09-29",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-03-11",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-6.1-terra",
+      "version": "2026-10-26",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-10-26",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-audio",
+      "version": "2025-08-28",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-03-02",
+      "replacement": "gpt-audio-1.5",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-audio-1.5",
+      "version": "2026-02-23",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-24",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-audio-mini",
+      "version": "2025-10-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-04-06",
+      "replacement": "gpt-audio-1.5",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-audio-mini",
+      "version": "2025-12-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-15",
+      "replacement": "gpt-audio-1.5",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-chat-latest",
+      "version": "2026-05-05",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-11-17",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-chat-latest",
+      "version": "2026-05-28",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-12-08",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-chat-latest",
+      "version": "2026-06-24",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-11-17",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-chat-latest",
+      "version": "2026-08-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-12",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-chat-latest",
+      "version": "2026-10-07",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-02-02",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-1",
+      "version": "2025-04-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-10-28",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-1-mini",
+      "version": "2025-10-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-04-07",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-1.5",
+      "version": "2025-12-16",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-16",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-2",
+      "version": "2026-04-21",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-10-21",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-2.5-flare",
+      "version": "2026-09-09",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-2.5-sunburst",
+      "version": "2026-09-09",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-live-1",
+      "version": "2026-09-10",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-10",
+      "replacement": "gpt-live-1.1",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-live-transcribe",
+      "version": "2026-07-28",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime",
+      "version": "2025-08-28",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-03-02",
+      "replacement": "gpt-realtime-2.1",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-1.5",
+      "version": "2026-02-23",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-24",
+      "replacement": "gpt-realtime-2.1",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-2",
+      "version": "2026-05-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-20",
+      "replacement": "gpt-realtime-2.1",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-2.1",
+      "version": "2026-07-07",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-31",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-2.1-mini",
+      "version": "2026-07-07",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-31",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-mini",
+      "version": "2025-10-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-04-06",
+      "replacement": "gpt-realtime-2.1-mini",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-mini",
+      "version": "2025-12-15",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-15",
+      "replacement": "gpt-realtime-2.1-mini",
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-translate",
+      "version": "2026-05-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-11-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-realtime-whisper",
+      "version": "2026-05-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-11-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-transcribe",
+      "version": "2026-07-28",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "o1",
+      "version": "2024-12-17",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-sol",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "o1-pro",
+      "version": "2025-03-19",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-sol",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "o3",
+      "version": "2025-04-16",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-sol",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "o3-deep-research",
+      "version": "2025-06-26",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-sol",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "o3-mini",
+      "version": "2025-01-31",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-terra",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "o3-pro",
+      "version": "2025-06-10",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-sol",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "o4-mini",
+      "version": "2025-04-16",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-11-19",
+      "replacement": "gpt-5.6-terra",
+      "footnotes": [
+        4
+      ]
+    },
+    {
+      "name": "text-embedding-3-large",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "text-embedding-3-small",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "text-embedding-ada-002",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "text-embedding-ada-002",
+      "version": "2",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-09",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "tts",
+      "version": "001",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-20",
+      "replacement": "Azure Text to speech, Azure Speech DragonHD, Azure Speech DragonHDOmni, MAI-Voice-2.1, MAI-Voice-2.1-Flash",
+      "footnotes": [
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "name": "tts-hd",
+      "version": "001",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-20",
+      "replacement": "Azure Text to speech, Azure Speech DragonHD, Azure Speech DragonHDOmni, MAI-Voice-2.1, MAI-Voice-2.1-Flash",
+      "footnotes": [
+        6,
+        7,
+        8
+      ]
+    },
+    {
+      "name": "whisper",
+      "version": "001",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-26",
+      "replacement": "Transcription: gpt-transcribe, gpt-live-transcribe, Azure Transcribe, Azure LLM Speech, MAI-Transcribe-2.5 Translation: gpt-realtime-translate or Azure LLM Speech",
+      "footnotes": [
+        5
+      ]
+    },
+    {
+      "name": "gpt-4.1",
+      "version": "2025-04-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "fine-tuned",
+      "lifecycle": null,
+      "retirement_date": "2027-10-14",
+      "replacement": null,
+      "training_retirement": "no earlier than 2027-04-14",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "gpt-4.1-mini",
+      "version": "2025-04-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "fine-tuned",
+      "lifecycle": null,
+      "retirement_date": "2027-10-14",
+      "replacement": null,
+      "training_retirement": "no earlier than 2027-04-14",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "gpt-4.1-nano",
+      "version": "2025-04-14",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "fine-tuned",
+      "lifecycle": null,
+      "retirement_date": "2028-04-13",
+      "replacement": null,
+      "training_retirement": "no earlier than 2027-04-14",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "gpt-4o",
+      "version": "2024-08-06",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "fine-tuned",
+      "lifecycle": null,
+      "retirement_date": "2027-10-01",
+      "replacement": null,
+      "training_retirement": "no earlier than 2027-04-01",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "gpt-4o-mini",
+      "version": "2024-07-18",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "fine-tuned",
+      "lifecycle": null,
+      "retirement_date": "2027-10-01",
+      "replacement": null,
+      "training_retirement": "no earlier than 2027-04-01",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "o4-mini",
+      "version": "2025-04-16",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "fine-tuned",
+      "lifecycle": null,
+      "retirement_date": "2027-11-19",
+      "replacement": null,
+      "training_retirement": "no earlier than 2027-05-19",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "FLUX-1.1-pro",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Black Forest Labs",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-05",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "FLUX.1-Kontext-pro",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Black Forest Labs",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-05",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "FLUX.2-flex",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Black Forest Labs",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-20",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "FLUX.2-pro",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Black Forest Labs",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-20",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-Embed-V5-Fast",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-10",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-Embed-V5-Pro",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-10",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-parse-v5",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-15",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-rerank-v4.0-fast",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-14",
+      "replacement": "Cohere-rerank-v5-fast",
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-rerank-v4.0-pro",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-14",
+      "replacement": "Cohere-rerank-v5-pro",
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-rerank-v5-fast",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-10",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-rerank-v5-pro",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-08-10",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "cohere-command-a",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-15",
+      "replacement": "coherelabs-command-a-plus-05-2026-fp8, coherelabs-command-a-plus-05-2026-bf16, coherelabs-command-a-plus-05-2026-w4a4",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "Cohere-command-a-plus-05-2026",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-10-16",
+      "replacement": "coherelabs-command-a-plus-05-2026-fp8, coherelabs-command-a-plus-05-2026-bf16, coherelabs-command-a-plus-05-2026-w4a4",
+      "footnotes": [
+        1
+      ]
+    },
+    {
+      "name": "embed-v-4-0",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-01",
+      "replacement": "Coher-embed-v5-fast, Cohere-embed-v5-pro",
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V3.2",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-11-02",
+      "replacement": "DeepSeek-V4.1-Flash",
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V3.2-Speciale",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-11-01",
+      "replacement": "DeepSeek-V4-Pro",
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V4-Flash",
+      "version": "2026-04-23",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-22",
+      "replacement": "DeepSeek-V4-Flash-0731",
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V4-Flash-0731",
+      "version": "2026-07-31",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-03-06",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V4-Pro",
+      "version": "2026-04-23",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2028-02-22",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V4-Pro-0813",
+      "version": "2026-08-13",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-12-15",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V4.1-Flash",
+      "version": "2026-09-10",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-03-06",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "DeepSeek-V4.1-Flash-1017",
+      "version": "2026-10-17",
+      "section": "Foundry Models sold by Azure / DeepSeek",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-03-06",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Llama-3.3-70B-Instruct",
+      "version": null,
+      "section": "Foundry Models sold by Azure / Meta",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Llama-4-Maverick-17B-128E-Instruct-FP8",
+      "version": null,
+      "section": "Foundry Models sold by Azure / Meta",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "model-router",
+      "version": "2025-05-19",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-27",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "model-router",
+      "version": "2025-08-07",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-27",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "model-router",
+      "version": "2025-11-18",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-20",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Image-2.5-Pro",
+      "version": "2026-06-19",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-11-24",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Image-2.5-Flash",
+      "version": "2026-06-02",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-11-24",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Image-2.5",
+      "version": "2026-06-02",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-11-24",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Image-2.6",
+      "version": "2026-07-31",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Image-2.6-Flash",
+      "version": "2026-07-31",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Image-2e",
+      "version": "2026-04-09",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Retired",
+      "retirement_date": "2026-08-28",
+      "replacement": "MAI-Image-2.5-Flash",
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Thinking-1",
+      "version": "2026-06-01",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-03-02",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Transcribe-1",
+      "version": "2026-01-23",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-09-15",
+      "replacement": "MAI-Transcribe-1.5",
+      "footnotes": []
+    },
+    {
+      "name": "MAI-Transcribe-2-Streaming",
+      "version": "2026-08-06",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2026-12-04",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Microsoft-Decision-1",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Microsoft",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-02-04",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Mistral-Large-3",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Mistral AI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": null,
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "mistral-large-4-latest",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Mistral AI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": null,
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "mistral-document-ai-2512",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Mistral AI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-15",
+      "replacement": "mistral-ocr-4-0",
+      "footnotes": []
+    },
+    {
+      "name": "mistral-ocr-4-0",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / Mistral AI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-10-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Kimi-K2.5",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / MoonshotAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-01-26",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Kimi-K2.6",
+      "version": "2026-04-20",
+      "section": "Foundry Models sold by Azure / MoonshotAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-04-16",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Kimi-K2.7-Code",
+      "version": "2026-06-12",
+      "section": "Foundry Models sold by Azure / MoonshotAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-04-16",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Kimi-K3.1-Pro",
+      "version": "2026-11-04",
+      "section": "Foundry Models sold by Azure / MoonshotAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-11-04",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-oss-120b",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / OpenAI-OSS",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-15",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4-1-fast-non-reasoning",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-19",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4-1-fast-reasoning",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-05-19",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4-20-non-reasoning",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-04-06",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4-20-reasoning",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-04-06",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4.3",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-05-12",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4.6",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-08-24",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-4.7",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-10-05",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "grok-code-fast-1",
+      "version": "1",
+      "section": "Foundry Models sold by Azure / xAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-sonnet-5",
+      "version": "2",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-30",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-sonnet-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-06-30",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-sonnet-4-6",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-10",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-sonnet-4-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2026-11-30",
+      "replacement": "claude-sonnet-5-5",
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-5-5-fast",
+      "version": "2",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-15",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-5",
+      "version": "2",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-08",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-07-08",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-4-8",
+      "version": "2",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-4-8",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-09-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-4-7",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-04-06",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-4-6",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-02",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-opus-4-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-22",
+      "replacement": "claude-opus-5-5",
+      "footnotes": []
+    },
+    {
+      "name": "claude-haiku-4-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-22",
+      "replacement": "claude-haiku-5-5",
+      "footnotes": []
+    },
+    {
+      "name": "claude-haiku-4-5",
+      "version": "2",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-22",
+      "replacement": "claude-haiku-5-5",
+      "footnotes": []
+    },
+    {
+      "name": "claude-fable-5-1",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-12-07",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-fable-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-12-07",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-mythos-5-1",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-12-07",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "claude-mythos-preview (gated research preview)",
+      "version": null,
+      "section": "Foundry Models from partners and community / Anthropic",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-04-02",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-embed-v3-english",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-15",
+      "replacement": "Cohere-embed-v5-fast, Cohere-embed-v5-pro",
+      "footnotes": []
+    },
+    {
+      "name": "Cohere-embed-v3-multilingual",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Cohere",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-15",
+      "replacement": "Cohere-embed-v5-fast, Cohere-embed-v5-pro",
+      "footnotes": []
+    },
+    {
+      "name": "Llama-3.3-70B-Instruct",
+      "version": null,
+      "section": "Foundry Models from partners and community / Meta",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Llama-4-Maverick-17B-128E-Instruct-FP8",
+      "version": null,
+      "section": "Foundry Models from partners and community / Meta",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Llama-4-Scout-17B-16E-Instruct",
+      "version": null,
+      "section": "Foundry Models from partners and community / Meta",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-03",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "Phi-4",
+      "version": null,
+      "section": "Foundry Models from partners and community / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-17",
+      "replacement": "microsoft--phi-4 (Foundry Managed Compute)",
+      "footnotes": []
+    },
+    {
+      "name": "Phi-4-mini-instruct",
+      "version": null,
+      "section": "Foundry Models from partners and community / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-17",
+      "replacement": "microsoft--phi-4 (Foundry Managed Compute)",
+      "footnotes": []
+    },
+    {
+      "name": "Phi-4-mini-reasoning",
+      "version": null,
+      "section": "Foundry Models from partners and community / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-17",
+      "replacement": "microsoft--phi-4 (Foundry Managed Compute)",
+      "footnotes": []
+    },
+    {
+      "name": "Phi-4-multimodal-instruct",
+      "version": null,
+      "section": "Foundry Models from partners and community / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-17",
+      "replacement": "microsoft--phi-4 (Foundry Managed Compute)",
+      "footnotes": []
+    },
+    {
+      "name": "Phi-4-reasoning",
+      "version": null,
+      "section": "Foundry Models from partners and community / Microsoft",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-01-17",
+      "replacement": "microsoft--phi-4 (Foundry Managed Compute)",
+      "footnotes": []
+    },
+    {
+      "name": "Codestral-2501",
+      "version": "2",
+      "section": "Foundry Models from partners and community / Mistral AI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-02-15",
+      "replacement": "mistral-large-4-latest",
+      "footnotes": []
+    },
+    {
+      "name": "Ministral-3B",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Mistral AI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2026-12-09",
+      "replacement": "ministral-ministral-4b-instruct",
+      "footnotes": []
+    },
+    {
+      "name": "mistral-medium-2505",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Mistral AI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2026-12-09",
+      "replacement": "mistral-medium-3-5",
+      "footnotes": []
+    },
+    {
+      "name": "mistral-medium-3-5",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Mistral AI",
+      "kind": "base",
+      "lifecycle": "Preview",
+      "retirement_date": "2027-10-01",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "mistral-small-2503",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Mistral AI",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2027-02-15",
+      "replacement": "mistralai-mistral-small-4-119b-2603",
+      "footnotes": []
+    },
+    {
+      "name": "TimeGEN-1",
+      "version": "1",
+      "section": "Foundry Models from partners and community / Nixtla",
+      "kind": "base",
+      "lifecycle": "Deprecated",
+      "retirement_date": "2026-08-31",
+      "replacement": "TimeGPT-1, TimegGPT-2.1",
+      "footnotes": []
+    },
+    {
+      "name": "tsuzumi-7b",
+      "version": "2",
+      "section": "Foundry Models from partners and community / NTT Data",
+      "kind": "base",
+      "lifecycle": "Legacy",
+      "retirement_date": "2026-08-31",
+      "replacement": "tsuzumi2",
+      "footnotes": []
+    }
+  ]
+}
