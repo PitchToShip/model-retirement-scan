@@ -173,7 +173,14 @@ def deployment_type(sku_name: str | None) -> str:
     return "other"
 
 
-def upgrade_outlook(dtype: str, version_upgrade_option: str | None) -> str:
+OUTLOOK_STANDARD_NO_REPLACEMENT = (
+    "Standard: Microsoft upgrades Standard types automatically at retirement, but its schedule "
+    "names no replacement for this version yet. Re-check the schedule before the date and test "
+    "whatever it names.")
+
+
+def upgrade_outlook(dtype: str, version_upgrade_option: str | None,
+                    replacement: str | None = None) -> str:
     if dtype == "provisioned":
         return OUTLOOK_PROVISIONED
     if dtype == "batch":
@@ -181,7 +188,7 @@ def upgrade_outlook(dtype: str, version_upgrade_option: str | None) -> str:
     if dtype == "standard":
         if version_upgrade_option and version_upgrade_option.lower() == "noautoupgrade":
             return OUTLOOK_NOAUTO
-        return OUTLOOK_STANDARD
+        return OUTLOOK_STANDARD if replacement else OUTLOOK_STANDARD_NO_REPLACEMENT
     if dtype == "unknown":
         return OUTLOOK_UNKNOWN
     return OUTLOOK_OTHER
@@ -305,7 +312,8 @@ def _set_manual(dep: Deployment) -> None:
     dep.needs_manual_migration = False
     if dep.match not in ("retiring", "fine-tuned"):
         return
-    dep.upgrade_outlook = upgrade_outlook(dep.deployment_type, dep.version_upgrade_option)
+    dep.upgrade_outlook = upgrade_outlook(dep.deployment_type, dep.version_upgrade_option,
+                                          dep.replacement)
     no_auto = (dep.version_upgrade_option or "").lower() == "noautoupgrade"
     dep.needs_manual_migration = (dep.deployment_type in ("provisioned", "batch")) or no_auto
 
@@ -741,6 +749,9 @@ class _BicepParser:
             if close is not None:
                 return Node("cond", line, text=text, cond=self.text_of(toks[2:close]),
                             body=self.node_from_tokens(toks[close + 1:]))
+        if toks[0].kind == "op" and toks[0].value == "{" and len(toks) > 1 and toks[1].kind == "id" \
+                and toks[1].value == "for" and _match_index(toks, 0) == len(toks) - 1:
+            return Node("expr", line, text=text, value=None)  # { for k, v in x : ... } is opaque
         if toks[0].kind == "op" and toks[0].value in ("{", "[") and _match_index(toks, 0) == len(toks) - 1:
             child = self.sub(toks)
             return child.parse_object() if toks[0].value == "{" else child.parse_array()
@@ -1170,6 +1181,22 @@ class _HclParser(_BicepParser):
         if t.kind == "id" and t.value in ("true", "false", "null") and self.lookahead_end(1):
             self.next()
             return Node("lit", t.line, text=t.raw, value={"true": True, "false": False, "null": None}[t.value])
+        if t.kind == "id" and self.is_op(self.peek(1), "("):
+            close = _match_index(self.toks, self.i + 1)
+            if close is not None and self.toks[close + 1].kind in ("nl", "eof") \
+                    or (close is not None and self.is_op(self.toks[close + 1], ",", *CLOSERS)):
+                # a function call such as concat(...), merge(...), tolist(...): its arguments
+                # are values, so configs inside them are found
+                call_toks = self.toks[self.i:close + 1]
+                start = self.i
+                try:
+                    node = self.node_from_tokens(call_toks)
+                except ParseError:
+                    node = None  # arguments this parser cannot read: keep the call as text
+                self.i = close + 1
+                if node is not None:
+                    return node
+                self.i = start
         line = t.line
         toks = self.group(stop_nl=True, stop_ops=(",",))
         if not toks:
@@ -1548,7 +1575,43 @@ def member_norm(node: Node | None, keys: set) -> Node | None:
     return None
 
 
+ARM_IF_NOT_EMPTY_RE = re.compile(
+    r"\[if\(\s*not\(\s*empty\(\s*parameters\('(\w+)'\)\s*\)\s*\)\s*,\s*parameters\('(\w+)'\)\s*,"
+    r"\s*'([^']*)'\s*\)\]")
+ARM_IF_EMPTY_RE = re.compile(
+    r"\[if\(\s*empty\(\s*parameters\('(\w+)'\)\s*\)\s*,\s*'([^']*)'\s*,\s*parameters\('(\w+)'\)\s*\)\]")
+
+
+def _arm_if_empty(v: str, env: dict, depth: int):
+    """`[if(not(empty(parameters('p'))), parameters('q'), 'lit')]` and
+    `[if(empty(parameters('p')), 'lit', parameters('q'))]` (what bicep build emits for
+    `!empty(p) ? q : 'lit'`). Returns (value, expr) or None when v is not that form."""
+    m = ARM_IF_NOT_EMPTY_RE.fullmatch(v)
+    if m:
+        p, q, lit = m.group(1), m.group(2), m.group(3)
+        empty_branch, full_branch = lit, q
+    else:
+        m = ARM_IF_EMPTY_RE.fullmatch(v)
+        if not m:
+            return None
+        p, lit, q = m.group(1), m.group(2), m.group(3)
+        empty_branch, full_branch = lit, q
+    empty = _is_empty_name(f"parameters.{p}", env, depth)
+    if empty is None:
+        return None, v
+    if empty:
+        _note(env, f"default used: parameter {p} is empty or unset")
+        return empty_branch, None
+    key = f"parameters.{full_branch}"
+    if key in env:
+        return scalar(env[key], env, True, depth + 1)
+    return None, v
+
+
 def _arm_ref(v: str, env: dict, depth: int) -> tuple:
+    choice = _arm_if_empty(v, env, depth)
+    if choice is not None:
+        return choice
     for regex, prefix in ((ARM_PARAM_RE, "parameters."), (ARM_VAR_RE, "variables.")):
         m = regex.fullmatch(v)
         if m:
@@ -1837,8 +1900,9 @@ def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
     uv, _ = scalar(fields.get("version_upgrade_option"), env, arm)
     dep.version_upgrade_option = uv if isinstance(uv, str) else None
     classify(dep, data, today)
-    if loopvars is not None and dep.match == "unresolved" and (
-            _loopish(dep.model_name_expr, loopvars) or _loopish(dep.model_version_expr, loopvars)):
+    copy_loop = any("copyIndex(" in (x or "") for x in (dep.model_name_expr, dep.model_version_expr))
+    if dep.match == "unresolved" and (copy_loop or (loopvars is not None and (
+            _loopish(dep.model_name_expr, loopvars) or _loopish(dep.model_version_expr, loopvars)))):
         dep.match = "loop"
         dep.upgrade_outlook = None
         dep.needs_manual_migration = False
@@ -2222,7 +2286,7 @@ def _process_arm_template(res, data, today, tpl: _Src, pj: _Src | None, names: s
     for r in resources:
         res.deployments.append(make_deployment(
             resource_fields(r), env, data, today, source="iac", kind="resource",
-            file=tpl.rel, line=None, arm=True))
+            file=tpl.rel, line=r.line or None, arm=True))
     for c in cfgs:
         _emit_config(res, data, today, c, env, tpl.rel, True, False, names)
 
@@ -2618,13 +2682,14 @@ def _deployment_row(d: Deployment) -> str:
     else:
         retires, days = d.retirement_date, str(d.days_left)
     outlook = d.upgrade_outlook or "—"
+    notes = "; ".join(d.notes_resolution) or "—"
     cells = [_where(d), d.deployment_name or "—", model, version, sku, d.deployment_type,
-             retires, days, d.replacement or "—", outlook]
+             retires, days, d.replacement or "—", outlook, notes]
     return "| " + " | ".join(scan._cell(c) for c in cells) + " |"
 
 
 DEPLOYMENT_HEADER = ["Where", "Deployment", "Model", "Version", "SKU", "Type", "Retires",
-                     "Days left", "Replacement", "Outlook"]
+                     "Days left", "Replacement", "Outlook", "Notes"]
 
 
 def _table(header: list[str], rows: list[str]) -> list[str]:
@@ -2684,18 +2749,17 @@ def render_azure_markdown(result: AzureResult) -> str:
     loops = [d for d in result.deployments if d.match == "loop"]
     lines.append("## Deployment loops")
     lines.append("")
-    lines.append("Deployment loops: the items they deploy are listed as config records when found.")
-    if s["loop_without_configs"]:
-        lines.append("")
-        lines.append("No config records were found in this scan for these loops: check these loops' "
-                     "inputs by hand.")
     if loops:
+        lines.append("Deployment loops: the items they deploy are listed as config records when found.")
+        if s["loop_without_configs"]:
+            lines.append("")
+            lines.append("No config records were found in this scan for these loops: check these "
+                         "loops' inputs by hand.")
         lines.append("")
         rows = [f"| {scan._cell(_where(d))} | {scan._cell(d.model_name_expr or '—')} | "
                 f"{scan._cell(d.model_version_expr or '—')} |" for d in loops]
         lines += _table(["Where", "Model", "Version"], rows)
     else:
-        lines.append("")
         lines.append("None.")
     lines.append("")
     unresolved = [d for d in result.deployments if d.match == "unresolved"]

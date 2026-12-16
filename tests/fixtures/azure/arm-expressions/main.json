@@ -1,0 +1,36 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "modelVersion": { "type": "string", "defaultValue": "" },
+    "modelName": { "type": "string", "defaultValue": "gpt-4o" }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2024-10-01",
+      "name": "not-pinned",
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "[parameters('modelName')]",
+          "version": "[if(not(empty(parameters('modelVersion'))), parameters('modelVersion'), '2024-05-13')]"
+        }
+      },
+      "sku": { "name": "Standard", "capacity": 10 }
+    },
+    {
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2024-10-01",
+      "name": "empty-first",
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "[parameters('modelName')]",
+          "version": "[if(empty(parameters('modelVersion')), '2024-08-06', parameters('modelVersion'))]"
+        }
+      },
+      "sku": { "name": "Standard", "capacity": 10 }
+    }
+  ]
+}

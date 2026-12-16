@@ -72,7 +72,7 @@ class ArmTests(TempDirCase):
         dep = named(res, "gpt4o", kind="resource")
         self.assertEqual(dep.source, "iac")
         self.assertEqual(dep.file, "main.json")
-        self.assertIsNone(dep.line)  # JSON nodes carry no line numbers
+        self.assertIsNotNone(dep.line)  # the resource object's start line in main.json
         self.assertEqual(dep.model_name, "gpt-4o")
         # modelVersion comes from main.parameters.json: ${AZURE_OPENAI_MODEL_VERSION=2024-08-06}
         self.assertEqual(dep.model_version, "2024-08-06")
@@ -305,7 +305,8 @@ resource ft 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
         self.assertEqual(dep.model_name, "gpt-4o-2024-08-06.ft-abc123")
         self.assertEqual(dep.retirement_date, "2027-10-01")
         self.assertEqual(dep.days_left, 289)
-        self.assertEqual(dep.upgrade_outlook, azure_scan.OUTLOOK_STANDARD)
+        self.assertIsNone(dep.replacement)  # the data lists no replacement for this version
+        self.assertEqual(dep.upgrade_outlook, azure_scan.OUTLOOK_STANDARD_NO_REPLACEMENT)
         self.assertIn("Training retirement", " ".join(dep.notes))
 
     def test_unknown_model_is_not_listed(self):
@@ -1353,3 +1354,70 @@ class ConditionalConfigTests(unittest.TestCase):
     def test_condition_text_is_one_line_and_at_most_80_characters(self):
         self.assertEqual(azure_scan._short("a\n   b"), "a b")
         self.assertEqual(len(azure_scan._short("x" * 200)), 80)
+
+
+class Round3Tests(unittest.TestCase):
+    """Outlook text for Standard without a listed replacement, ARM copy loops and if()
+    defaults, HCL function-call arguments, and the Markdown Notes column and loop section."""
+
+    def test_standard_without_replacement_uses_the_no_replacement_text(self):
+        self.assertEqual(azure_scan.upgrade_outlook("standard", None, None),
+                         "Standard: Microsoft upgrades Standard types automatically at retirement, but "
+                         "its schedule names no replacement for this version yet. Re-check the schedule "
+                         "before the date and test whatever it names.")
+
+    def test_standard_with_a_listed_replacement_keeps_the_existing_text(self):
+        self.assertEqual(azure_scan.upgrade_outlook("standard", None, "gpt-5"), azure_scan.OUTLOOK_STANDARD)
+
+    def test_no_autoupgrade_still_wins_over_the_replacement_rule(self):
+        self.assertEqual(azure_scan.upgrade_outlook("standard", "NoAutoUpgrade", None),
+                         azure_scan.OUTLOOK_NOAUTO)
+
+    def test_arm_copy_index_value_is_a_loop_with_a_line(self):
+        result = run_iac(FIX / "arm-copy")
+        loops = [d for d in result.deployments if d.match == "loop"]
+        self.assertEqual(len(loops), 1)
+        self.assertEqual(loops[0].model_name_expr, "[parameters('deployments')[copyIndex()].model.name]")
+        self.assertEqual(loops[0].line, 8)  # the resource object's line, not null
+        self.assertIsNone(loops[0].upgrade_outlook)
+
+    def test_arm_if_not_empty_form_uses_the_default_with_a_note(self):
+        result = run_iac(FIX / "arm-expressions")
+        dep = named(result, "not-pinned", kind="resource")
+        self.assertEqual(dep.model_version, "2024-05-13")
+        self.assertEqual(dep.model_name, "gpt-4o")
+        self.assertEqual(dep.notes_resolution, ["default used: parameter modelVersion is empty or unset"])
+
+    def test_arm_if_empty_form_uses_the_literal_when_the_parameter_is_empty(self):
+        result = run_iac(FIX / "arm-expressions")
+        dep = named(result, "empty-first", kind="resource")
+        self.assertEqual(dep.model_version, "2024-08-06")
+        self.assertEqual(dep.notes_resolution, ["default used: parameter modelVersion is empty or unset"])
+
+    def test_hcl_function_call_arguments_are_walked(self):
+        # merge({...}, {}) and tolist(flatten([[{...}]])) keep their configs
+        result = run_iac(FIX / "terraform-calls")
+        a = at(result, 4, file="main.tf", kind="config")
+        self.assertEqual((a.deployment_name, a.model_name, a.sku_name), ("a", "gpt-4o", "Standard"))
+        b = at(result, 18, file="main.tf", kind="config")
+        self.assertEqual((b.deployment_name, b.model_name, b.model_version), ("b", "gpt-4o-mini", "2024-07-18"))
+
+    def test_for_expression_object_inside_a_call_is_opaque_not_an_error(self):
+        # terraform-azurerm-openai/main.tf: merge({ for k, v in x : k => v }, {...})
+        result = run_iac(FIX / "terraform-calls")
+        self.assertEqual(result.errors, [])
+        self.assertEqual(len([d for d in result.deployments if d.kind == "config"]), 2)
+
+    def test_markdown_has_a_notes_column_with_the_conditions(self):
+        md = azure_scan.render_azure_markdown(scan_fixture("bicep-conditions"))
+        self.assertIn("| Notes |", md)
+        self.assertIn("deployed only when not: useB", md)
+
+    def test_loop_sentence_only_when_there_are_loops(self):
+        without = azure_scan.render_azure_markdown(scan_fixture("bicep-conditions"))
+        self.assertNotIn("Deployment loops: the items they deploy", without)
+        section = without.split("## Deployment loops", 1)[1].split("##", 1)[0]
+        self.assertIn("None.", section)
+        with_loop = azure_scan.render_azure_markdown(run_iac(FIX / "arm-copy"))
+        self.assertIn("Deployment loops: the items they deploy are listed as config records when found.",
+                      with_loop)

@@ -1132,6 +1132,8 @@ class ReviewRegressionTests(unittest.TestCase):
     def test_every_readme_flag_exists_in_the_cli(self):
         import re
         readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        # The migration kit section documents migkit.py's own flags; see test_kit_readme_flags.
+        readme = readme.split("## Migration kit", 1)[0]
         scan_lines = [ln for ln in readme.splitlines() if "scan.py" in ln or ln.startswith("- `--")]
         flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", "\n".join(scan_lines)))
         self.assertEqual(flags, {"--today", "--data", "--out-dir", "--fail-within",
@@ -1141,6 +1143,30 @@ class ReviewRegressionTests(unittest.TestCase):
             self.assertEqual(scan.main(["--help"]), 0)
         for flag in flags:
             self.assertIn(flag, buf.getvalue())
+
+    def test_kit_readme_flags_exist_in_a_kit_command(self):
+        import re
+        import migkit
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("## Migration kit", readme)
+        kit = readme.split("## Migration kit", 1)[1].split("\n## Need help", 1)[0]
+        flags = set(re.findall(r"(?<![\w-])--[a-z][a-z-]+", kit))
+        self.assertTrue(flags)
+        helps = ""
+        for command in migkit.COMMANDS:
+            buf = io.StringIO()
+            with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(io.StringIO()):
+                migkit.main([command, "--help"])
+            helps += buf.getvalue()
+        buf = io.StringIO()
+        with contextlib.redirect_stdout(buf):
+            scan.main(["--help"])
+        helps += buf.getvalue() + "--version --help"
+        tool = subprocess.run([sys.executable, str(ROOT / "tools" / "azure_data_from_html.py"), "--help"],
+                              capture_output=True, text=True, check=True)
+        helps += tool.stdout
+        missing = sorted(f for f in flags if f not in helps)
+        self.assertEqual(missing, [])
 
     def test_regression_readme_ci_example_passes_on_a_clean_repo(self):
         # Exact failure: the example scanned "." with the scanner checked out inside it,
