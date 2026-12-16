@@ -11,6 +11,7 @@ retired (any such record when the flag is absent), 2 = error.
 from __future__ import annotations
 
 import argparse
+import bisect
 import datetime as dt
 import json
 import os
@@ -227,6 +228,8 @@ class Deployment:
     candidates: list[dict] = field(default_factory=list)
     upgrade_outlook: str | None = None
     needs_manual_migration: bool = False
+    # Why a value was resolved from a default (e.g. an empty azd parameter), for the report.
+    notes_resolution: list[str] = field(default_factory=list)
 
 
 def _split_finetuned(model_name: str, version: str | None) -> tuple[str, str | None]:
@@ -315,7 +318,7 @@ class ParseError(Exception):
 
 OPENERS = ("{", "[", "(")
 CLOSERS = ("}", "]", ")")
-TWO_CHAR_OPS = ("==", "!=", "<=", ">=", "&&", "||", "=>", "??", "?.", "=~", "!~", "+=", "-=", "..")
+TWO_CHAR_OPS = ("==", "!=", "<=", ">=", "&&", "||", "=>", "??", "?.", ".?", "=~", "!~", "+=", "-=", "..")
 IDENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 NUM_RE = re.compile(r"[0-9]+(?:\.[0-9]+)?")
 DOTTED_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*")
@@ -342,8 +345,10 @@ class Node:
     interp: bool = False
     members: list | None = None   # obj: [(key, Node, line)]
     items: list | None = None     # arr: [Node]
-    body: Node | None = None      # for / cond: the value produced
+    body: Node | None = None      # for / cond / tern / coal: the value produced (then-branch)
     nested: list | None = None    # obj: child resources declared inside the body
+    orelse: Node | None = None    # tern / coal: the else-branch
+    cond: str | None = None       # tern / cond: the condition text
 
 
 @dataclass
@@ -453,7 +458,7 @@ def bicep_tokens(src: str) -> list[Tok]:
         if c in " \t\r\f\v﻿":
             i += 1
             continue
-        if src.startswith("//", i):
+        if src.startswith("//", i) or c == "#":  # '#' is a directive such as #disable-next-line
             k = src.find("\n", i)
             i = n if k < 0 else k
             continue
@@ -494,12 +499,42 @@ def bicep_tokens(src: str) -> list[Tok]:
 
 # ---------------------------------------------------------------- Bicep parser
 
+class _Skip(Exception):
+    """A construct the parser does not model. The enclosing member or statement is skipped
+    to the next line at the same bracket depth, so the rest of the file is still read."""
+
+
+# An operator at the end of a line, or one of these at the start of the next line, means
+# the value continues on the next line (multi-line ternaries, chained member access).
+CONT_OPS = frozenset({"?", ":", "&&", "||", "??", "+", "-", "*", "/", "==", "!=", "=~", "!~",
+                      "<", ">", "<=", ">=", "=>", ".", "?.", ".?"})
+CONT_START = frozenset({"?", ":", "&&", "||", "??", ".", "?.", ".?", "==", "!=", "=~",
+                        "<", ">", "<=", ">="})
+
+
 @dataclass
 class BicepFile:
-    params: dict            # name -> Node (default value)
+    params: dict            # name -> Node (default value), or None when the param has no default
     variables: dict         # name -> Node
     resources: list         # Resource, nested ones included
     usings: list            # strings from `using '...'`
+    modules: list = field(default_factory=list)  # module bodies (Node), walked for configs
+
+
+def _match_index(toks: list, k: int) -> int | None:
+    """Index of the bracket that closes the opener at toks[k], or None."""
+    depth = 0
+    for j in range(k, len(toks)):
+        t = toks[j]
+        if t.kind != "op":
+            continue
+        if t.value in OPENERS:
+            depth += 1
+        elif t.value in CLOSERS:
+            depth -= 1
+            if depth == 0:
+                return j
+    return None
 
 
 class _BicepParser:
@@ -508,6 +543,7 @@ class _BicepParser:
         self.toks = toks
         self.i = 0
         self.resources: list[Resource] = []
+        self.modules: list[Node] = []
 
     # token helpers
     def peek(self, k: int = 0) -> Tok:
@@ -561,45 +597,138 @@ class _BicepParser:
             return ""
         return self.src[toks[0].pos:toks[-1].end]
 
-    # values
-    def at_value_end(self) -> bool:
-        t = self.peek()
-        return t.kind in ("nl", "eof") or self.is_op(t, ",", ";", *CLOSERS)
-
-    def parse_value(self) -> Node:
-        t = self.peek()
-        if self.is_op(t, "{"):
-            return self.parse_object()
-        if self.is_op(t, "["):
-            return self.parse_array()
-        if t.kind == "id" and t.value == "if" and self.is_op(self.peek(1), "("):
-            line = t.line
-            self.next()          # 'if'
-            self.next()          # '('
-            self.group()         # condition, up to the matching ')'
-            self.next()          # ')'
-            return Node("cond", line, body=self.parse_value())
-        if t.kind == "str" and self.lookahead_end(1):
-            self.next()
-            return Node("str", t.line, text=t.raw, value=t.value, interp=t.interp)
-        if t.kind == "num" and self.lookahead_end(1):
-            self.next()
-            return Node("lit", t.line, text=t.raw, value=t.value)
-        if t.kind == "id" and t.value in ("true", "false", "null") and self.lookahead_end(1):
-            self.next()
-            value = {"true": True, "false": False, "null": None}[t.value]
-            return Node("lit", t.line, text=t.raw, value=value)
-        line = t.line
-        toks = self.group(stop_nl=True, stop_ops=(",",), stop_ids=())
-        if not toks:
-            raise ParseError(f"line {line}: expected a value, found {t.raw!r}")
-        text = self.text_of(toks)
-        value = text if DOTTED_RE.fullmatch(text) else None
-        return Node("expr", line, text=text, value=value)
-
     def lookahead_end(self, k: int) -> bool:
         t = self.peek(k)
         return t.kind in ("nl", "eof") or self.is_op(t, ",", ";", *CLOSERS)
+
+    def sub(self, toks: list[Tok]) -> "_BicepParser":
+        """A parser over a token run (used for a value that was already cut out)."""
+        end = toks[-1].end if toks else 0
+        line = toks[-1].line if toks else 0
+        child = type(self)(self.src, list(toks) + [Tok("eof", "", None, line, end, end)])
+        child.resources = self.resources
+        child.modules = self.modules
+        return child
+
+    def _skip_line(self) -> None:
+        """Skip to the next line at this bracket depth. Always makes progress unless at a
+        closing bracket, which the caller handles."""
+        start = self.i
+        self.group(stop_nl=True)
+        if self.i == start:
+            t = self.peek()
+            if t.kind not in ("nl", "eof") and not self.is_op(t, *CLOSERS):
+                self.next()
+
+    # values
+    def _continues(self, out: list[Tok]) -> bool:
+        if out and out[-1].kind == "op" and out[-1].value in CONT_OPS:
+            return True
+        j = self.i
+        while self.toks[j].kind == "nl":
+            j += 1
+        nxt = self.toks[j]
+        return nxt.kind == "op" and nxt.value in CONT_START
+
+    def value_tokens(self) -> list[Tok]:
+        """The tokens of one value: up to a newline or comma at bracket depth 0, extended over
+        newlines that continue an expression. Newlines inside brackets are kept."""
+        out: list[Tok] = []
+        depth = 0
+        open_line = None
+        while True:
+            t = self.peek()
+            if t.kind == "eof":
+                if depth > 0:
+                    raise ParseError(f"line {open_line}: unbalanced brackets (missing closing bracket)")
+                break
+            if t.kind == "nl":
+                if depth == 0:
+                    if out and not self._continues(out):
+                        break
+                    self.i += 1
+                    continue
+                out.append(t)
+                self.i += 1
+                continue
+            if depth == 0 and t.kind == "op" and (t.value in (",", ";") or t.value in CLOSERS):
+                break
+            if t.kind == "op" and t.value in OPENERS:
+                if depth == 0:
+                    open_line = t.line
+                depth += 1
+            elif t.kind == "op" and t.value in CLOSERS:
+                depth -= 1
+            out.append(t)
+            self.i += 1
+        return out
+
+    def node_from_tokens(self, toks: list[Tok]) -> Node:
+        """Build the node for one value's tokens: ternary, `??`, `if (...)`, object, array,
+        literal, or an expression kept as text."""
+        if not toks:
+            return Node("expr", 0, text="", value=None)
+        if self.is_op(toks[0], "(") and _match_index(toks, 0) == len(toks) - 1 and len(toks) > 2:
+            return self.node_from_tokens(toks[1:-1])  # (a ? b : c) is the same value as a ? b : c
+        line = toks[0].line
+        text = self.text_of(toks)
+        depth = 0
+        q = cc = None
+        for idx, t in enumerate(toks):
+            if t.kind != "op":
+                continue
+            if t.value in OPENERS:
+                depth += 1
+            elif t.value in CLOSERS:
+                depth -= 1
+            elif depth == 0 and t.value == "?" and q is None:
+                q = idx
+            elif depth == 0 and t.value == "??" and cc is None:
+                cc = idx
+        if q is not None:
+            depth = 0
+            colon = None
+            for idx in range(q + 1, len(toks)):
+                t = toks[idx]
+                if t.kind != "op":
+                    continue
+                if t.value in OPENERS:
+                    depth += 1
+                elif t.value in CLOSERS:
+                    depth -= 1
+                elif depth == 0 and t.value == ":":
+                    colon = idx
+                    break
+            if colon is None:
+                return Node("expr", line, text=text, value=None)
+            return Node("tern", line, text=text, cond=self.text_of(toks[:q]),
+                        body=self.node_from_tokens(toks[q + 1:colon]),
+                        orelse=self.node_from_tokens(toks[colon + 1:]))
+        if cc is not None:
+            return Node("coal", line, text=text, body=self.node_from_tokens(toks[:cc]),
+                        orelse=self.node_from_tokens(toks[cc + 1:]))
+        if toks[0].kind == "id" and toks[0].value == "if" and len(toks) > 1 and self.is_op(toks[1], "("):
+            close = _match_index(toks, 1)
+            if close is not None:
+                return Node("cond", line, text=text, cond=self.text_of(toks[2:close]),
+                            body=self.node_from_tokens(toks[close + 1:]))
+        if toks[0].kind == "op" and toks[0].value in ("{", "[") and _match_index(toks, 0) == len(toks) - 1:
+            child = self.sub(toks)
+            return child.parse_object() if toks[0].value == "{" else child.parse_array()
+        if len(toks) == 1:
+            t = toks[0]
+            if t.kind == "str":
+                return Node("str", line, text=t.raw, value=t.value, interp=t.interp)
+            if t.kind == "num":
+                return Node("lit", line, text=t.raw, value=t.value)
+            if t.kind == "id" and t.value in ("true", "false", "null"):
+                return Node("lit", line, text=t.raw,
+                            value={"true": True, "false": False, "null": None}[t.value])
+        value = text if DOTTED_RE.fullmatch(text) else None
+        return Node("expr", line, text=text, value=value)
+
+    def parse_value(self) -> Node:
+        return self.node_from_tokens(self.value_tokens())
 
     def parse_object(self) -> Node:
         opener = self.next()
@@ -613,22 +742,24 @@ class _BicepParser:
             if self.is_op(t, "}"):
                 self.next()
                 break
-            if self.is_op(t, "@") or self.is_op(t, "..."):
-                self.group(stop_nl=True)
-                continue
-            if t.kind == "id" and t.value == "resource" and self.peek(1).kind in ("id", "str"):
-                nested.append(self.parse_resource())
-                continue
-            if t.kind not in ("id", "str") or (t.kind == "str" and t.interp):
-                raise ParseError(f"line {t.line}: unexpected {t.raw!r} in object")
-            key = t.value
-            self.next()
-            if not self.is_op(self.peek(), ":"):
-                raise ParseError(f"line {t.line}: expected ':' after {key!r}")
-            self.next()
-            value = self.parse_value()
-            members.append((key, value, t.line))
-            self.group(stop_nl=True, stop_ops=(",",))  # anything left on the member line
+            start = self.i
+            try:
+                if self.is_op(t, "@", "..."):
+                    self.group(stop_nl=True)
+                    continue
+                if t.kind == "id" and t.value == "resource" and self.peek(1).kind in ("id", "str"):
+                    nested.append(self.parse_resource())
+                    continue
+                if t.kind not in ("id", "str") or (t.kind == "str" and t.interp):
+                    raise _Skip()
+                self.next()
+                if not self.is_op(self.peek(), ":"):
+                    raise _Skip()
+                self.next()
+                members.append((t.value, self.parse_value(), t.line))
+            except _Skip:
+                self.i = start
+                self._skip_line()
         return Node("obj", opener.line, members=members, nested=nested)
 
     def parse_array(self) -> Node:
@@ -638,11 +769,11 @@ class _BicepParser:
             self.next()
             var_toks = self.group(stop_nl=False, stop_ops=(), stop_ids=("in",))
             if self.peek().kind != "id" or self.peek().value != "in":
-                raise ParseError(f"line {opener.line}: for-expression without 'in'")
+                raise _Skip()
             self.next()
             iter_toks = self.group(stop_nl=False, stop_ops=(":",), stop_ids=())
             if not self.is_op(self.peek(), ":"):
-                raise ParseError(f"line {opener.line}: for-expression without ':'")
+                raise _Skip()
             self.next()
             self.skip_nl()
             body = self.parse_value()
@@ -661,7 +792,10 @@ class _BicepParser:
             if self.is_op(t, "]"):
                 self.next()
                 break
+            start = self.i
             items.append(self.parse_value())
+            if self.i == start:
+                self.next()  # a stray closing bracket of another kind: consume it
         return Node("arr", opener.line, items=items)
 
     # statements
@@ -677,7 +811,7 @@ class _BicepParser:
         sym = sym_tok.value if sym_tok.kind == "id" else None
         type_tok = self.peek()
         if type_tok.kind != "str":
-            raise ParseError(f"line {kw.line}: resource {sym!r} has no type string")
+            raise _Skip()
         self.next()
         type_name, api = None, None
         if not type_tok.interp:
@@ -685,7 +819,7 @@ class _BicepParser:
             api = api or None
         self.group(stop_nl=True, stop_ops=("=",))  # 'existing' and similar, on the same line
         if not self.is_op(self.peek(), "="):
-            raise ParseError(f"line {kw.line}: resource {sym!r} has no '='")
+            raise _Skip()
         self.next()
         self.skip_nl()
         body = self.parse_value()
@@ -706,6 +840,17 @@ class _BicepParser:
         self.resources.append(res)
         return res
 
+    def parse_module(self) -> None:
+        self.next()  # 'module'
+        self.group(stop_nl=True, stop_ops=("=",))
+        if not self.is_op(self.peek(), "="):
+            raise _Skip()
+        self.next()
+        self.skip_nl()
+        inner, _, _ = unwrap(self.parse_value())
+        if inner is not None:
+            self.modules.append(inner)
+
     def parse_top(self) -> BicepFile:
         params: dict = {}
         variables: dict = {}
@@ -715,41 +860,48 @@ class _BicepParser:
             t = self.peek()
             if t.kind == "eof":
                 break
-            if t.kind == "id" and t.value in ("param", "var"):
-                self.next()
-                name_tok = self.next()
-                if name_tok.kind != "id":
-                    raise ParseError(f"line {t.line}: '{t.value}' needs a name")
-                # type annotation for param, then '='
-                self.group(stop_nl=True, stop_ops=("=",))
-                if self.is_op(self.peek(), "="):
+            start = self.i
+            try:
+                if t.kind == "id" and t.value in ("param", "var"):
                     self.next()
-                    self.skip_nl()
-                    value = self.parse_value()
+                    name_tok = self.next()
+                    if name_tok.kind != "id":
+                        raise _Skip()
+                    # type annotation for param, then '='
+                    self.group(stop_nl=True, stop_ops=("=",))
+                    value = None
+                    if self.is_op(self.peek(), "="):
+                        self.next()
+                        self.skip_nl()
+                        value = self.parse_value()
                     (params if t.value == "param" else variables)[name_tok.value] = value
-                self.group(stop_nl=True)
-                continue
-            if t.kind == "id" and t.value == "resource":
-                self.parse_resource()
-                self.group(stop_nl=True)
-                continue
-            if t.kind == "id" and t.value == "using" and self.peek(1).kind == "str":
-                self.next()
-                usings.append(str(self.next().value))
-                self.group(stop_nl=True)
-                continue
-            before = self.i
-            self.skip_statement()
-            if self.i == before:
+                    self.group(stop_nl=True)
+                elif t.kind == "id" and t.value == "resource":
+                    self.parse_resource()
+                    self.group(stop_nl=True)
+                elif t.kind == "id" and t.value == "module":
+                    self.parse_module()
+                    self.group(stop_nl=True)
+                elif t.kind == "id" and t.value == "using" and self.peek(1).kind == "str":
+                    self.next()
+                    usings.append(str(self.next().value))
+                    self.group(stop_nl=True)
+                else:
+                    self.skip_statement()
+            except _Skip:
+                self.i = start
+                self._skip_line()
+            if self.i == start:
                 tok = self.next()
                 raise ParseError(f"line {tok.line}: unexpected {tok.raw!r}")
-        # flatten: nested children are parsed into self.resources already; set parent types
-        return BicepFile(params=params, variables=variables, resources=self.resources, usings=usings)
+        return BicepFile(params=params, variables=variables, resources=self.resources,
+                         usings=usings, modules=self.modules)
 
 
 def parse_bicep(src: str) -> BicepFile:
     toks = bicep_tokens(src)
     return _BicepParser(src, toks).parse_top()
+
 
 # ---------------------------------------------------------------- HCL (Terraform) tokenizer
 
@@ -931,6 +1083,17 @@ class HclFile:
 class _HclParser(_BicepParser):
     def parse_value(self) -> Node:
         t = self.peek()
+        j = 1
+        while self.peek(j).kind == "nl":
+            j += 1
+        if self.is_op(t, "{", "[") and self.peek(j).kind == "id" and self.peek(j).value == "for":
+            # a `for` expression ({ for k, v in x : k => v } or [for ...]) is kept as opaque text
+            self.next()
+            self.group()
+            if not self.is_op(self.peek(), *CLOSERS):
+                raise ParseError(f"line {t.line}: for-expression is not closed")
+            closer = self.next()
+            return Node("expr", t.line, text=self.src[t.pos:closer.end], value=None)
         if self.is_op(t, "{"):
             return self.parse_object()
         if self.is_op(t, "["):
@@ -1057,6 +1220,236 @@ def parse_hcl(src: str) -> HclFile:
     parser = _HclParser(src, toks)
     return HclFile(body=parser.parse_body(closing=False))
 
+# ---------------------------------------------------------------- JSON with line numbers
+
+_JSON_WS = re.compile(r"[ \t\r\n]*")
+_JSON_NUM = re.compile(r"-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][-+]?\d+)?")
+
+
+def json_node_with_lines(text: str) -> Node:
+    """Build the Node model from JSON text that json.loads already accepted, recording the
+    line of every object, array, string and key. Best effort: a line is where the token
+    starts, which is what the report needs; it is not a full source map."""
+    newlines = [i for i, ch in enumerate(text) if ch == "\n"]
+
+    def line_of(pos: int) -> int:
+        return bisect.bisect_right(newlines, pos) + 1
+
+    def ws(i: int) -> int:
+        return _JSON_WS.match(text, i).end()
+
+    def value(i: int):
+        i = ws(i)
+        c = text[i]
+        line = line_of(i)
+        if c == "{":
+            members: list = []
+            i = ws(i + 1)
+            if text[i] == "}":
+                return Node("obj", line, members=members, nested=[]), i + 1
+            while True:
+                i = ws(i)
+                kpos = i
+                key, i = json.decoder.scanstring(text, i + 1)
+                i = ws(i)
+                if text[i] != ":":
+                    raise ValueError("expected ':'")
+                val, i = value(i + 1)
+                members.append((key, val, line_of(kpos)))
+                i = ws(i)
+                if text[i] == ",":
+                    i += 1
+                    continue
+                if text[i] == "}":
+                    return Node("obj", line, members=members, nested=[]), i + 1
+                raise ValueError("expected ',' or '}'")
+        if c == "[":
+            items: list = []
+            i = ws(i + 1)
+            if text[i] == "]":
+                return Node("arr", line, items=items), i + 1
+            while True:
+                val, i = value(i)
+                items.append(val)
+                i = ws(i)
+                if text[i] == ",":
+                    i += 1
+                    continue
+                if text[i] == "]":
+                    return Node("arr", line, items=items), i + 1
+                raise ValueError("expected ',' or ']'")
+        if c == '"':
+            s, end = json.decoder.scanstring(text, i + 1)
+            return Node("str", line, text=s, value=s), end
+        for word, val in (("true", True), ("false", False), ("null", None)):
+            if text.startswith(word, i):
+                return Node("lit", line, value=val), i + len(word)
+        m = _JSON_NUM.match(text, i)
+        if not m:
+            raise ValueError(f"unexpected character at {i}")
+        raw = m.group(0)
+        num = float(raw) if any(ch in raw for ch in ".eE") else int(raw)
+        return Node("lit", line, text=raw, value=num), m.end()
+
+    root, _ = value(0)
+    return root
+
+
+# ---------------------------------------------------------------- YAML (block style, best effort)
+
+# A mapping key: quoted, or plain text up to a colon followed by a space or the end of the line.
+_YAML_KEY_RE = re.compile(r"""("(?:[^"\\]|\\.)*"|'(?:[^']|'')*'|[^\s"'#\-\[{&*!|>?][^:]*?)\s*:(?=\s|$)""")
+_YAML_DOC_RE = re.compile(r"^(---|\.\.\.)(\s|$)")
+
+
+def _yaml_strip_comment(raw: str) -> str:
+    """Remove a `#` comment (a `#` at the start or after a space, outside quotes)."""
+    in_single = in_double = False
+    for i, ch in enumerate(raw):
+        if ch == "'" and not in_double:
+            in_single = not in_single
+        elif ch == '"' and not in_single:
+            in_double = not in_double
+        elif ch == "#" and not in_single and not in_double and (i == 0 or raw[i - 1] in " \t"):
+            return raw[:i].rstrip()
+    return raw.rstrip()
+
+
+def _yaml_unquote(s: str) -> str:
+    if len(s) >= 2 and s[0] == s[-1] == '"':
+        return re.sub(r"\\(.)", lambda m: {"n": "\n", "t": "\t"}.get(m.group(1), m.group(1)), s[1:-1])
+    if len(s) >= 2 and s[0] == s[-1] == "'":
+        return s[1:-1].replace("''", "'")
+    return s
+
+
+def _yaml_opaque(text: str) -> bool:
+    """Values kept as text: anchors, aliases, tags, block scalars, and flow collections."""
+    return text[:1] in ("&", "*", "!", "|", ">", "{", "[")
+
+
+class _YamlReader:
+    """Block-style YAML: mappings, sequences, plain and quoted scalars, comments and `---`.
+    Anything else is kept as opaque text. It never raises on odd input."""
+
+    def __init__(self, text: str):
+        self.lines: list = []  # [indent, content, line number]
+        for n, raw in enumerate(text.splitlines(), 1):
+            if _YAML_DOC_RE.match(raw):
+                continue
+            s = _yaml_strip_comment(raw.replace("\t", "  "))
+            if not s.strip():
+                continue
+            indent = len(s) - len(s.lstrip(" "))
+            self.lines.append([indent, s[indent:], n])
+        self.i = 0
+
+    @staticmethod
+    def is_seq(content: str) -> bool:
+        return content == "-" or content.startswith("- ")
+
+    def parse_block(self, min_indent: int):
+        if self.i >= len(self.lines):
+            return None
+        indent, content, n = self.lines[self.i]
+        if indent < min_indent:
+            return None
+        if self.is_seq(content):
+            return self.parse_seq(indent)
+        if _YAML_KEY_RE.match(content):
+            return self.parse_map(indent)
+        self.i += 1
+        if _yaml_opaque(content):
+            return Node("expr", n, text=content, value=None)
+        return Node("str", n, text=content, value=_yaml_unquote(content))
+
+    def _skip_deeper(self, indent: int) -> None:
+        while self.i < len(self.lines) and self.lines[self.i][0] > indent:
+            self.i += 1
+
+    def _block_after(self, indent: int):
+        """The block under a `key:` line that has no value on the line."""
+        if self.i >= len(self.lines):
+            return None
+        ind, content, _ = self.lines[self.i]
+        if ind > indent:
+            return self.parse_block(ind)
+        if ind == indent and self.is_seq(content):
+            return self.parse_seq(indent)
+        return None
+
+    def parse_map(self, indent: int) -> Node:
+        start = self.lines[self.i][2]
+        members: list = []
+        while self.i < len(self.lines):
+            ind, content, n = self.lines[self.i]
+            if ind > indent:
+                self.i += 1  # a stray deeper line: skip it, keep the rest
+                continue
+            if ind < indent or self.is_seq(content):
+                break
+            m = _YAML_KEY_RE.match(content)
+            self.i += 1
+            if not m:
+                continue
+            key = _yaml_unquote(m.group(1).strip())
+            rest = content[m.end():].strip()
+            if rest == "":
+                child = self._block_after(indent)
+                value = child if child is not None else Node("lit", n, value=None)
+            elif _yaml_opaque(rest):
+                if rest[:1] in "{[" and rest.count("{") + rest.count("[") <= rest.count("}") + rest.count("]"):
+                    value = Node("expr", n, text=rest, value=None)
+                else:
+                    self._skip_deeper(indent)
+                    value = Node("expr", n, text=rest, value=None)
+            else:
+                value = Node("str", n, text=rest, value=_yaml_unquote(rest))
+            members.append((key, value, n))
+        return Node("obj", start, members=members, nested=[])
+
+    def parse_seq(self, indent: int) -> Node:
+        start = self.lines[self.i][2]
+        items: list = []
+        while self.i < len(self.lines):
+            ind, content, n = self.lines[self.i]
+            if ind > indent:
+                self.i += 1
+                continue
+            if ind < indent or not self.is_seq(content):
+                break
+            rest = content[1:].strip()
+            if rest == "":
+                self.i += 1
+                child = None
+                if self.i < len(self.lines) and self.lines[self.i][0] > indent:
+                    child = self.parse_block(self.lines[self.i][0])
+                items.append(child if child is not None else Node("lit", n, value=None))
+            else:
+                offset = len(content) - len(content[1:].lstrip())
+                self.lines[self.i] = [ind + offset, rest, n]  # the item's text, as its own line
+                child = self.parse_block(ind + offset)
+                items.append(child if child is not None else Node("lit", n, value=None))
+        return Node("arr", start, items=items)
+
+
+def parse_yaml(text: str) -> Node:
+    """All top-level nodes of a YAML text, under one array node. Never raises."""
+    try:
+        reader = _YamlReader(text)
+        roots: list = []
+        while reader.i < len(reader.lines):
+            before = reader.i
+            node = reader.parse_block(reader.lines[reader.i][0])
+            if node is not None:
+                roots.append(node)
+            if reader.i == before:
+                reader.i += 1
+        return Node("arr", 1, items=roots)
+    except Exception:  # odd input must not stop the scan: read it as opaque text
+        return Node("expr", 1, text=text[:200], value=None)
+
+
 # ---------------------------------------------------------------- values and fields
 
 ARM_PARAM_RE = re.compile(r"\[\s*parameters\(\s*'([^']+)'\s*\)\s*\]")
@@ -1132,6 +1525,91 @@ def _path(parts: list, text: str, env: dict, arm: bool, depth: int) -> tuple:
     return scalar(cur, env, arm, depth + 1)
 
 
+NOTES_KEY = "\x00notes"  # env entry that collects resolution notes for one record
+EMPTY_COND_RE = re.compile(r"\s*(!?)\s*empty\(\s*([A-Za-z_][\w.]*)\s*\)\s*")
+COMPARE_COND_RE = re.compile(r"\s*([A-Za-z_][\w.]*)\s*(==|!=)\s*(-?\d+|'[^']*'|true|false)\s*")
+
+
+def _note(env: dict, message: str) -> None:
+    notes = env.get(NOTES_KEY)
+    if notes is not None and message not in notes:
+        notes.append(message)
+
+
+def _literal(text: str):
+    if text.startswith("'"):
+        return text[1:-1]
+    if text in ("true", "false"):
+        return text == "true"
+    return int(text)
+
+
+def _is_empty_name(name: str, env: dict, depth: int) -> bool | None:
+    """True when a reference has no value (unset, '' or an unset azd `${VAR}`), False when it
+    has one, None when it cannot be decided (for example a reference into an output)."""
+    if "." not in name and env.get(name) is None:
+        return True  # declared without a value, or not declared: nothing to use
+    val, expr = scalar(Node("expr", 0, text=name, value=name), env, False, depth + 1)
+    if val is None:
+        if expr is None or expr.startswith("${"):
+            return True
+        return None
+    return val == ""
+
+
+def _node_is_empty(node: Node, env: dict, depth: int) -> bool | None:
+    if node.kind == "expr" and node.value is not None:
+        return _is_empty_name(str(node.value), env, depth)
+    val, expr = scalar(node, env, False, depth + 1)
+    if val is None:
+        if expr is None or expr.startswith("${"):
+            return True
+        return None
+    return val == ""
+
+
+def _tern_choice(cond: str, env: dict, depth: int) -> bool | None:
+    """Which branch of `cond ? a : b` applies: True for a, False for b, None if undecided."""
+    m = EMPTY_COND_RE.fullmatch(cond)
+    if m:
+        negated, name = m.group(1) == "!", m.group(2)
+        empty = _is_empty_name(name, env, depth)
+        if empty is None:
+            return None
+        if empty:
+            _note(env, f"default used: parameter {name} is empty or unset")
+        return (not empty) if negated else empty
+    m = COMPARE_COND_RE.fullmatch(cond)
+    if m:
+        val, _ = scalar(Node("expr", 0, text=m.group(1), value=m.group(1)), env, False, depth + 1)
+        if val is None:
+            # an empty parameter (default '') compares as '' and is not equal to any literal
+            empty = _is_empty_name(m.group(1), env, depth)
+            if empty is not True:
+                return None
+            val = ""
+        equal = val == _literal(m.group(3))
+        return equal if m.group(2) == "==" else not equal
+    return None
+
+
+def _resolve_choice(node: Node, env: dict, arm: bool, depth: int) -> tuple:
+    if node.kind == "tern":
+        choice = _tern_choice(node.cond or "", env, depth)
+        if choice is None:
+            return None, node.text or None
+        return scalar(node.body if choice else node.orelse, env, arm, depth + 1)
+    # coalesce: `value ?? default` takes the default when the value is empty or unset
+    empty = _node_is_empty(node.body, env, depth)
+    if empty is None:
+        return None, node.text or None
+    if empty:
+        name = node.body.value if node.body.kind == "expr" and node.body.value else node.body.text
+        _note(env, f"default used: parameter {name} is empty or unset")
+        return scalar(node.orelse, env, arm, depth + 1)
+    return scalar(node.body, env, arm, depth + 1)
+
+
 def scalar(node: Node | None, env: dict, arm: bool = False, depth: int = 0) -> tuple:
     """Resolve a value to (python value, None) or (None, raw expression text).
 
@@ -1141,6 +1619,8 @@ def scalar(node: Node | None, env: dict, arm: bool = False, depth: int = 0) -> t
         return None, None
     if depth > MAX_DEPTH:
         return None, node.text or None
+    if node.kind in ("tern", "coal"):
+        return _resolve_choice(node, env, arm, depth)
     if node.kind == "lit":
         return node.value, None
     if node.kind == "str":
@@ -1239,8 +1719,10 @@ def config_fields(obj: Node) -> dict | None:
         name = member_norm(obj, {"modelname"})
         if name is None:
             return None
-        version = member_norm(obj, {"modelversion"})
+        version = member_norm(obj, {"modelversion", "deploymentversion"})
         fmt = member_norm(obj, {"modelformat", "format"})
+        if version is None and fmt is None:
+            return None  # e.g. a variable holding modelName and deploymentVersion: not a deployment
         model = obj
     fields: dict = {k: None for k in ("name", "model_name", "model_version", "model_format",
                                       "sku_name", "sku_capacity", "version_upgrade_option")}
@@ -1253,18 +1735,30 @@ def config_fields(obj: Node) -> dict | None:
     elif sku is not None:
         fields["sku_name"] = sku
     if fields["sku_name"] is None:
-        fields["sku_name"] = member_norm(obj, {"skuname", "deploymenttype", "deploymentsku"})
+        fields["sku_name"] = member_norm(obj, {"skuname", "deploymenttype", "deploymentsku", "scaletype"})
     if fields["sku_capacity"] is None:
         fields["sku_capacity"] = member_norm(obj, {"capacity", "skucapacity"})
     fields["version_upgrade_option"] = member_norm(obj, {"versionupgradeoption"})
     return fields
 
 
+def _loopish(text: str | None, loopvars: set) -> bool:
+    """A reference to a loop variable (`d.model.name`, `each.value.x`, `count.index`)."""
+    if not text:
+        return False
+    return text.split(".")[0] in loopvars or text.startswith("each.") or "count.index" in text
+
+
 def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
                     source: str, kind: str, file: str | None = None, line: int | None = None,
                     arm: bool = False, resource_group: str | None = None,
-                    account: str | None = None) -> Deployment:
-    """Build a Deployment record from field nodes, resolving them against env."""
+                    account: str | None = None, loopvars: set | None = None) -> Deployment:
+    """Build a Deployment record from field nodes, resolving them against env. A resource
+    inside a loop (`loopvars` given) whose model values are loop-variable members gets
+    match "loop": its items are the config records of the loop's input."""
+    notes: list = []
+    env = dict(env)
+    env[NOTES_KEY] = notes
     dep = Deployment(source=source, kind=kind, file=file, line=line or None,
                      resource_group=resource_group, account=account)
     name_v, name_e = scalar(fields.get("name"), env, arm)
@@ -1288,6 +1782,12 @@ def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
     uv, _ = scalar(fields.get("version_upgrade_option"), env, arm)
     dep.version_upgrade_option = uv if isinstance(uv, str) else None
     classify(dep, data, today)
+    if loopvars is not None and dep.match == "unresolved" and (
+            _loopish(dep.model_name_expr, loopvars) or _loopish(dep.model_version_expr, loopvars)):
+        dep.match = "loop"
+        dep.upgrade_outlook = None
+        dep.needs_manual_migration = False
+    dep.notes_resolution = notes
     return dep
 
 
@@ -1340,6 +1840,9 @@ def _iter_config(node: Node | None, depth: int = 0, skip_props: bool = False):
             yield from _iter_config(item, depth + 1, skip_props)
     elif node.kind in ("for", "cond", "json"):
         yield from _iter_config(node.body, depth + 1, skip_props)
+    elif node.kind in ("tern", "coal"):
+        yield from _iter_config(node.body, depth + 1, skip_props)
+        yield from _iter_config(node.orelse, depth + 1, skip_props)
 
 
 def _emit_config(res: AzureResult, data: AzureData, today: dt.date, obj: Node, env: dict,
@@ -1378,6 +1881,7 @@ class _Src:
     kind: str
     text: str
     tree: object = None
+    node: Node | None = None   # JSON and YAML: the Node model with line numbers
 
 
 def _param_json_for(template: _Src, param_jsons: list) -> _Src | None:
@@ -1400,22 +1904,26 @@ def _process_bicep(res, data, today, group: list, names: set, param_jsons: list)
         overridden: set = set()
         for bp in bicepparams:
             if any(Path(u).name == tpl.path.name for u in bp.tree.usings):
-                overrides.update(bp.tree.params)
+                overrides.update({k: v for k, v in bp.tree.params.items() if v is not None})
         pj = _param_json_for(tpl, param_jsons)
         if pj is not None:
             for name, value in _json_param_values(pj).items():
                 overrides.setdefault(name, value)
         overridden = set(overrides)
         env: dict = {}
-        for name, node in bf.params.items():
-            env[name] = overrides.get(name, node)
+        for name in set(bf.params) | set(overrides):
+            env[name] = overrides.get(name, bf.params.get(name))
         for name, node in bf.variables.items():
             env.setdefault(name, node)
         for r in bf.resources:
             if _is_deployment_type(r.type_name, r.parent_type):
                 res.deployments.append(make_deployment(
                     resource_fields(r.body), _filter_env(env, r.loopvars), data, today,
-                    source="iac", kind="resource", file=tpl.rel, line=r.line))
+                    source="iac", kind="resource", file=tpl.rel, line=r.line,
+                    loopvars=set(r.loopvars) if r.loop else None))
+        # Module calls pass deployment configs in their params; walk them with this file's env.
+        for mod in bf.modules:
+            _emit_all_config(res, data, today, mod, env, tpl.rel)
         # Config objects: defaults that a parameter file overrides are not walked (the
         # override is what the deployment uses). Variables are always walked.
         for name, node in bf.params.items():
@@ -1424,7 +1932,7 @@ def _process_bicep(res, data, today, group: list, names: set, param_jsons: list)
         for node in bf.variables.values():
             _emit_all_config(res, data, today, node, env, tpl.rel)
     for bp in bicepparams:
-        penv = dict(bp.tree.params)
+        penv = {k: v for k, v in bp.tree.params.items() if v is not None}
         for name, node in bp.tree.params.items():
             _emit_all_config(res, data, today, node, penv, bp.rel)
 
@@ -1440,7 +1948,7 @@ def _filter_env(env: dict, loopvars: frozenset) -> dict:
 def _json_param_values(src: _Src) -> dict:
     """name -> Node of the `value` entries of an ARM parameter file."""
     out: dict = {}
-    params = member(json_to_node(src.tree), "parameters") if isinstance(src.tree, dict) else None
+    params = member(src.node or json_to_node(src.tree), "parameters") if isinstance(src.tree, dict) else None
     for name, entry, _ in (params.members or []) if params is not None else []:
         value = member(entry, "value")
         if value is not None:
@@ -1497,8 +2005,15 @@ def _process_terraform(res, data, today, group: list, names: set) -> None:
                 fields["name"] = member(res_node, "name")
             else:
                 continue
+            is_loop = any(a.name in ("for_each", "count") for a in blk.body.attrs)
             res.deployments.append(make_deployment(
-                fields, env, data, today, source="iac", kind="resource", file=s.rel, line=blk.line))
+                fields, env, data, today, source="iac", kind="resource", file=s.rel, line=blk.line,
+                loopvars={"each", "count"} if is_loop else None))
+    for s in files:
+        for blk in s.tree.body.blocks:
+            if blk.type == "module":
+                # module inputs (e.g. `deployment = { ... }`) may carry model configs
+                _emit_all_config(res, data, today, _hbody_node(blk.body, blk.line), env, s.rel)
     for name, (node, origin) in defaults.items():
         if name not in overrides:
             _emit_all_config(res, data, today, node, env, origin)
@@ -1548,7 +2063,7 @@ def _arm_visit(node: Node | None, parent_type: str, resources: list, cfgs: list,
 
 
 def _process_arm_template(res, data, today, tpl: _Src, pj: _Src | None, names: set) -> None:
-    root = json_to_node(tpl.tree)
+    root = tpl.node or json_to_node(tpl.tree)
     overrides = _json_param_values(pj) if pj is not None else {}
     env: dict = {}
     params = member(root, "parameters")
@@ -1632,7 +2147,7 @@ def _process_json(res, data, today, group: list, names: set, param_jsons: list) 
             _process_arm_template(res, data, today, s, _param_json_for(s, param_jsons), names)
             continue
         # Plain JSON: a config is reported only when its literal model name is in the data.
-        _emit_all_config(res, data, today, json_to_node(s.tree), {}, s.rel,
+        _emit_all_config(res, data, today, s.node or json_to_node(s.tree), {}, s.rel,
                          arm=False, strict=True, names=names)
 
 
@@ -1646,6 +2161,8 @@ def _iac_kind(name: str) -> str | None:
         return "tfjson"
     if lower.endswith(".tf") or lower.endswith(".tfvars"):
         return "tf"
+    if lower.endswith(".yaml") or lower.endswith(".yml"):
+        return "yaml"
     if lower.endswith(".json") or lower.endswith(".jsonc"):
         return "json"
     return None
@@ -1702,6 +2219,8 @@ def _parse_src(src: _Src):
         return parse_bicep(src.text)
     if src.kind == "tf":
         return parse_hcl(src.text)
+    if src.kind == "yaml":
+        return parse_yaml(src.text)
     if src.kind == "tfjson":
         try:
             doc = json.loads(src.text)
@@ -1730,11 +2249,20 @@ def _read_iac(path: Path, rel: str, res: AzureResult) -> str | None:
     return text.lstrip("﻿")
 
 
+def _process_yaml(res, data, today, group: list, names: set) -> None:
+    """YAML: a config is reported only when its literal model name is in the Azure data, so
+    workflow, compose and Kubernetes files do not add noise."""
+    for s in group:
+        if s.kind == "yaml" and s.tree is not None:
+            _emit_all_config(res, data, today, s.tree, {}, s.rel, arm=False, strict=True, names=names)
+
+
 def _process_group(res, data, today, group: list, names: set) -> None:
     param_jsons = [s for s in group if s.kind == "json" and s.tree is not None and _is_param_file(s)]
     _process_bicep(res, data, today, group, names, param_jsons)
     _process_terraform(res, data, today, group, names)
     _process_json(res, data, today, group, names, param_jsons)
+    _process_yaml(res, data, today, group, names)
 
 
 def scan_iac(root: Path, data: AzureData, today: dt.date, out_dir: Path | None = None) -> AzureResult:
@@ -1749,6 +2277,11 @@ def scan_iac(root: Path, data: AzureData, today: dt.date, out_dir: Path | None =
         src = _Src(path=path, rel=rel, kind=_iac_kind(path.name) or "json", text=text)
         try:
             src.tree = _parse_src(src)
+            if src.kind == "json" and src.tree is not None:
+                try:
+                    src.node = json_node_with_lines(src.text)
+                except (ValueError, IndexError):
+                    src.node = None  # lines unknown; json_to_node is used instead
         except Exception as e:  # one bad file must not stop the scan
             msg = str(e) if isinstance(e, ParseError) else f"could not parse: {type(e).__name__}: {e}"
             res.errors.append({"file": rel, "error": msg})
@@ -1898,6 +2431,8 @@ def summarise_azure(result: AzureResult) -> dict:
     deps = result.deployments
     dated = [d for d in deps if d.match in RETIRING_MATCHES and d.retirement_date]
     earliest = min((d.retirement_date for d in dated), default=None)
+    loops = sum(1 for d in deps if d.match == "loop")
+    configs = sum(1 for d in deps if d.kind == "config")
     return {
         "deployments": len(deps),
         "retiring": len(dated),
@@ -1906,6 +2441,10 @@ def summarise_azure(result: AzureResult) -> dict:
         "version_not_pinned": sum(1 for d in deps if d.match == "version-not-pinned"),
         "unresolved": sum(1 for d in deps if d.match == "unresolved"),
         "not_listed": sum(1 for d in deps if d.match == "not-listed"),
+        "loops": loops,
+        # a loop deploys items it does not name itself; with no config records found, the
+        # reader has to check the loop's inputs by hand
+        "loop_without_configs": loops > 0 and configs == 0,
         "earliest_retirement": earliest,
     }
 
@@ -1979,7 +2518,7 @@ def render_azure_markdown(result: AzureResult) -> str:
     lines.append(f"- Needs manual migration: {s['needs_manual_migration']}")
     lines.append(f"- Earliest retirement: {s['earliest_retirement'] or 'none'}")
     lines.append(f"- Version not pinned: {s['version_not_pinned']}; unresolved: {s['unresolved']}; "
-                 f"not listed in the data: {s['not_listed']}")
+                 f"not listed in the data: {s['not_listed']}; deployment loops: {s['loops']}")
     lines.append("")
     manual = [d for d in result.deployments if d.needs_manual_migration]
     lines.append("## Needs manual migration")
@@ -2008,6 +2547,23 @@ def render_azure_markdown(result: AzureResult) -> str:
                         f"{scan._cell(d.model_name or '—')} | {scan._cell(cands)} |")
         lines += _table(["Where", "Deployment", "Model", "Versions in the data"], rows)
     else:
+        lines.append("None.")
+    lines.append("")
+    loops = [d for d in result.deployments if d.match == "loop"]
+    lines.append("## Deployment loops")
+    lines.append("")
+    lines.append("Deployment loops: the items they deploy are listed as config records when found.")
+    if s["loop_without_configs"]:
+        lines.append("")
+        lines.append("No config records were found in this scan for these loops: check these loops' "
+                     "inputs by hand.")
+    if loops:
+        lines.append("")
+        rows = [f"| {scan._cell(_where(d))} | {scan._cell(d.model_name_expr or '—')} | "
+                f"{scan._cell(d.model_version_expr or '—')} |" for d in loops]
+        lines += _table(["Where", "Model", "Version"], rows)
+    else:
+        lines.append("")
         lines.append("None.")
     lines.append("")
     unresolved = [d for d in result.deployments if d.match == "unresolved"]
@@ -2056,6 +2612,11 @@ def render_azure_markdown(result: AzureResult) -> str:
     lines.append("- Infrastructure-as-code values that are expressions are not evaluated; they are listed "
                  "as unresolved with their source text.")
     lines.append("- An `az` inventory is a point-in-time export; redeploys or changes after it are not seen.")
+    lines.append("- Values filled from a default (for example an empty azd parameter or an `empty(x) ? a : b` "
+                 "choice) are listed in each record's `notes_resolution` in the JSON report.")
+    lines.append("- JSON line numbers are best effort: a line is where the value starts; it is not a full "
+                 "source map. YAML files are read as block YAML; anchors, aliases, tags, block scalars and "
+                 "multi-line flow collections are kept as opaque text.")
     lines.append("")
     return "\n".join(lines)
 

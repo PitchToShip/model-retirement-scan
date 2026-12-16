@@ -243,7 +243,7 @@ class BicepTests(unittest.TestCase):
 
     def test_loop_over_param_array_gives_unresolved_resource_and_config_records(self):
         res = run_iac(FIX / "azd-bicep")
-        loop = [d for d in res.deployments if d.kind == "resource" and d.match == "unresolved"]
+        loop = [d for d in res.deployments if d.kind == "resource" and d.match == "loop"]
         self.assertEqual(len(loop), 1)
         self.assertEqual(loop[0].model_name_expr, "d.model.name")
         self.assertEqual(loop[0].model_version_expr, "d.model.version")
@@ -457,7 +457,7 @@ class TerraformTests(TempDirCase):
 
     def test_for_each_over_map_variable_gives_config_and_unresolved_resource(self):
         res = run_iac(FIX / "terraform")
-        each = [d for d in res.deployments if d.match == "unresolved" and d.file == "main.tf"]
+        each = [d for d in res.deployments if d.match == "loop" and d.file == "main.tf"]
         self.assertEqual(len(each), 1)
         self.assertEqual(each[0].model_name_expr, "each.value.model_name")
         cfg = [d for d in res.deployments if d.kind == "config"]
@@ -1001,7 +1001,8 @@ class CliTests(TempDirCase):
         self.assertEqual(payload["today"], "2026-12-16")
         self.assertEqual(set(payload["summary"]), {
             "deployments", "retiring", "already_retired", "needs_manual_migration",
-            "version_not_pinned", "unresolved", "not_listed", "earliest_retirement"})
+            "version_not_pinned", "unresolved", "not_listed", "loops", "loop_without_configs",
+            "earliest_retirement"})
         self.assertEqual(payload["summary"]["earliest_retirement"], "2027-01-14")
         self.assertEqual(payload["data"]["fetched"], "2026-12-16")
         dep = payload["deployments"][0]
@@ -1076,3 +1077,214 @@ resource x 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
 
 if __name__ == "__main__":
     unittest.main()
+
+
+def at(result, line, file=None, kind=None):
+    """The one record at a line (and file), for tests that check positions."""
+    out = [d for d in result.deployments if d.line == line
+           and (file is None or d.file == file) and (kind is None or d.kind == kind)]
+    if len(out) != 1:
+        raise AssertionError(f"expected one record at line {line} ({file}), got {len(out)}: "
+                             f"{[(d.kind, d.file, d.line) for d in result.deployments]}")
+    return out[0]
+
+
+def scan_fixture(name, today=TODAY):
+    return run_iac(FIX / name, today)
+
+
+class BicepSyntaxTests(unittest.TestCase):
+    """Real Bicep patterns from azure-search-openai-demo, openai-chat-app-quickstart and
+    contoso-chat, kept in one fixture file. Each test names the pattern it guards."""
+
+    SRC = FIX / "bicep-syntax" / "infra" / "main.bicep"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = cls.SRC.read_text(encoding="utf-8")
+        cls.result = scan_fixture("bicep-syntax")
+
+    def test_real_patterns_parse_without_losing_the_file(self):
+        # #disable-next-line, import, type, func, !, .?, ??, =>, decorators, existing, a for-loop
+        # resource and a module with an `if` condition all parse; nothing is reported as an error
+        f = azure_scan.parse_bicep(self.text)
+        self.assertEqual(self.result.errors, [])
+        self.assertIn("chatModelName", f.params)
+        self.assertIn("visionEndpoint", f.variables)
+        self.assertIn("names", f.variables)
+        self.assertEqual(len(f.modules), 1)
+        self.assertEqual({r.sym for r in f.resources}, {"account", "dep"})
+
+    def test_unknown_statements_are_skipped_not_fatal(self):
+        # a stray construct inside a body must not turn the whole file into a ParseError
+        src = "param a string = 'x'\nfunc f(x string) string => x\nvar b = a\n"
+        f = azure_scan.parse_bicep(src)
+        self.assertIn("a", f.params)
+        self.assertIn("b", f.variables)
+
+    def test_multi_line_ternary_version_resolves_to_its_default(self):
+        # `deploymentVersion: !empty(v)` then `? v` and `: '2024-08-06'` on the next lines
+        dep = at(self.result, 13, kind="config")
+        self.assertEqual(dep.model_name, "gpt-4o")
+        self.assertEqual(dep.model_version, "2024-08-06")
+        self.assertEqual(dep.match, "retiring")
+
+    def test_default_used_is_recorded_in_notes_resolution(self):
+        dep = at(self.result, 13, kind="config")
+        self.assertIn("default used: parameter chatModelVersion is empty or unset", dep.notes_resolution)
+        self.assertIn("default used: parameter chatModelName is empty or unset", dep.notes_resolution)
+
+    def test_coalesce_and_parenthesised_comparison_resolve(self):
+        # `embeddingModelName ?? 'text-embedding-3-large'`, and a parenthesised ternary whose
+        # condition compares an empty parameter: '' is not equal to the ada literal, so '1'
+        dep = at(self.result, 19, kind="config")
+        self.assertEqual(dep.model_name, "text-embedding-3-large")
+        self.assertEqual(dep.model_version, "1")
+        self.assertIn("default used: parameter embeddingModelName is empty or unset", dep.notes_resolution)
+
+    def test_member_access_on_a_var_object_resolves_recursively(self):
+        # `chatGpt.modelName` inside a var list, resolved through the var object
+        dep = at(self.result, 28, kind="config")
+        self.assertEqual(dep.deployment_name, "gpt-4o")
+        self.assertEqual(dep.model_version, "2024-08-06")
+        self.assertEqual(dep.sku_name, "GlobalStandard")
+        self.assertEqual(dep.sku_capacity, 10)
+
+    def test_module_call_deployments_are_reported(self):
+        # the module's params.deployments list is walked with the file's variables
+        dep = at(self.result, 43, kind="config")
+        self.assertEqual(dep.deployment_name, "embed")
+        self.assertEqual(dep.sku_name, "Standard")
+        self.assertEqual(dep.sku_capacity, 5)
+
+    def test_loop_resource_is_match_loop_not_unresolved(self):
+        dep = at(self.result, 56, kind="resource")
+        self.assertEqual(dep.match, "loop")
+        self.assertEqual(dep.model_name_expr, "d.model.name")
+        self.assertEqual(dep.model_version_expr, "d.model.version")
+        self.assertIsNone(dep.upgrade_outlook)
+        self.assertEqual(self.result.errors, [])
+
+    def test_summary_counts_loops(self):
+        summary = azure_scan.summarise_azure(self.result)
+        self.assertEqual(summary["loops"], 1)
+        self.assertFalse(summary["loop_without_configs"])
+
+
+class BicepLoopAloneTests(TempDirCase):
+    def test_loop_with_no_config_records_sets_the_warning(self):
+        write(self.tmp / "main.bicep",
+              "param items array\n"
+              "resource dep 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = "
+              "[for d in items: {\n  name: d.name\n  properties: { model: { format: 'OpenAI', "
+              "name: d.model.name, version: d.model.version } }\n}]\n")
+        result = run_iac(self.tmp)
+        summary = azure_scan.summarise_azure(result)
+        self.assertEqual(summary["loops"], 1)
+        self.assertTrue(summary["loop_without_configs"])
+        md = azure_scan.render_azure_markdown(result)
+        self.assertIn("## Deployment loops", md)
+        self.assertIn("Deployment loops: the items they deploy are listed as config records when found.", md)
+        self.assertIn("check these loops' inputs by hand", md)
+        payload = json.loads(azure_scan.render_azure_json(result))
+        self.assertTrue(payload["summary"]["loop_without_configs"])
+
+
+class BicepUnresolvedEnvTests(TempDirCase):
+    def test_param_without_default_and_unset_azd_value_stays_unresolved(self):
+        # azd writes ${VAR} with no default when the variable is unset; the expression is shown
+        write(self.tmp / "main.bicep",
+              "param modelName string\n"
+              "resource dep 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {\n"
+              "  name: 'd'\n"
+              "  properties: { model: { format: 'OpenAI', name: modelName, version: '2024-05-13' } }\n"
+              "}\n")
+        write(self.tmp / "main.parameters.json",
+              json.dumps({"parameters": {"modelName": {"value": "${AZURE_OPENAI_MODEL}"}}}))
+        result = run_iac(self.tmp)
+        dep = named(result, "d", kind="resource")
+        self.assertEqual(dep.match, "unresolved")
+        self.assertEqual(dep.model_name_expr, "${AZURE_OPENAI_MODEL}")
+
+
+class HclFollowUpTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.result = scan_fixture("hcl-modules")
+
+    def test_module_map_with_quoted_keys_is_a_config(self):
+        # examples/azureopenai-public-endpoint/main.tf: deployment = { "gpt-35-turbo" = {...} }
+        dep = at(self.result, 6, file="main.tf", kind="config")
+        self.assertEqual(dep.deployment_name, "gpt-35-turbo")
+        self.assertEqual(dep.model_name, "gpt-35-turbo")
+        self.assertEqual(dep.model_version, "0301")
+        self.assertEqual(dep.sku_name, "Standard")  # scale_type is an SKU key
+        self.assertEqual(dep.match, "not-listed")
+
+    def test_for_expression_is_opaque_and_outputs_file_parses(self):
+        # outputs.tf (terraform-azurerm-openai): { for k, v in x : k => v } and [for d in x : d]
+        self.assertEqual(self.result.errors, [])
+        self.assertFalse([d for d in self.result.deployments if d.file == "outputs.tf"])
+
+
+class YamlTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.result = scan_fixture("yaml-config")
+
+    def test_contoso_shaped_ai_yaml_gives_three_version_not_pinned_configs(self):
+        # contoso-chat/infra/ai.yaml: three deployments; the commented-out block is ignored
+        recs = [d for d in self.result.deployments if d.file == "infra/ai.yaml"]
+        self.assertEqual(len(recs), 3)
+        self.assertEqual({d.match for d in recs}, {"version-not-pinned"})
+        by_name = {d.deployment_name: d for d in recs}
+        self.assertEqual(by_name["gpt-4o-mini"].sku_capacity, 30)
+        self.assertEqual(by_name["gpt-4"].model_name, "gpt-4o")
+        self.assertEqual(by_name["gpt-4"].sku_name, "GlobalStandard")
+        self.assertNotIn("gpt-4-evals", by_name)
+
+    def test_github_workflow_with_plain_model_string_gives_nothing(self):
+        # a workflow `model: gpt-4o` is not a deployment config; the file is still read
+        skipped = [x.get("file") for x in self.result.skipped]
+        self.assertNotIn(".github/workflows/ci.yml", skipped)
+        self.assertEqual([d for d in self.result.deployments if d.file.endswith("ci.yml")], [])
+
+    def test_opaque_yaml_constructs_never_raise(self):
+        # anchors, aliases, tags, block scalars and multi-line flow collections are kept as text
+        src = ("a: &x 1\nb: *x\nc: |\n  some text\n  more\nd: !!str 3\n"
+               "e: [one,\n  two]\nf: {x: 1,\n  y: 2}\ng: plain\n")
+        node = azure_scan.parse_yaml(src)
+        self.assertEqual(node.kind, "arr")
+        flat = {k: v for item in node.items for k, v, _ in (item.members or [])}
+        self.assertEqual(flat["g"].value, "plain")
+        self.assertEqual(flat["c"].kind, "expr")
+        self.assertEqual(flat["d"].kind, "expr")
+
+    def test_yaml_never_raises_on_bad_input(self):
+        for src in ("", "- - -\n:", "key: 'unterminated\n", "\t\tx: y\n"):
+            with self.subTest(src=src):
+                azure_scan.parse_yaml(src)
+
+
+class JsonLineTests(unittest.TestCase):
+    def test_line_numbers_are_recorded_for_objects(self):
+        text = (FIX / "json-lines" / "settings.json").read_text(encoding="utf-8")
+        root = azure_scan.json_node_with_lines(text)
+        self.assertEqual(root.line, 1)
+        config = dict((k, (v, ln)) for k, v, ln in root.members)["config"]
+        self.assertEqual(config[0].line, 3)
+        model = dict((k, (v, ln)) for k, v, ln in config[0].members)["model"]
+        self.assertEqual(model[0].line, 4)
+        self.assertEqual(model[1], 4)
+
+    def test_record_line_comes_from_the_json_scanner(self):
+        result = scan_fixture("json-lines")
+        dep = next(d for d in result.deployments if d.file == "settings.json")
+        self.assertEqual(dep.line, 3)
+
+    def test_escaped_keys_and_strings_decode_like_json(self):
+        text = '{"a\\"b": "x\\u00e9", "n": [1, 2.5, true, null]}'
+        root = azure_scan.json_node_with_lines(text)
+        self.assertEqual(root.members[0][0], 'a"b')
+        self.assertEqual(root.members[0][1].value, "xé")
+        self.assertEqual(json.loads(text), {'a"b': "xé", "n": [1, 2.5, True, None]})

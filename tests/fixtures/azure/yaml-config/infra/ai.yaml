@@ -1,0 +1,27 @@
+---
+# Model deployments read by the deployment script.
+deployments:
+  - name: gpt-4o-mini
+    model:
+      format: OpenAI
+      name: gpt-4o-mini
+    sku:
+      name: GlobalStandard
+      capacity: 30
+  - name: text-embedding-ada-002
+    model:
+      format: OpenAI
+      name: text-embedding-ada-002
+    sku:
+      name: "Standard"
+      capacity: 30
+  # - name: gpt-4-evals
+  #   model:
+  #     name: gpt-4o
+  - name: gpt-4
+    model:
+      format: OpenAI
+      name: gpt-4o
+    sku:
+      name: GlobalStandard
+      capacity: 20
