@@ -671,6 +671,12 @@ class RetryTests(Base):
         import http.server
         import threading
 
+        # setUp clears the environment, so an HTTP proxy configured on the machine
+        # (picked up by the opener at import) would otherwise get the loopback call.
+        patcher = mock.patch.dict(os.environ, {"no_proxy": "*", "NO_PROXY": "*"})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
         seen = []
 
         class Target(http.server.BaseHTTPRequestHandler):
