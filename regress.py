@@ -25,6 +25,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from dataclasses import dataclass
+from fractions import Fraction
 from pathlib import Path
 from typing import Callable
 
@@ -1366,6 +1367,7 @@ def build_report(ps: PromptSet, old, new, judge, settings: Settings, old_res, ne
     old_cost, new_cost = summary["cost"]["old"], summary["cost"]["new"]
     if old_cost is not None and new_cost is not None and old_cost != 0:
         summary["cost_change_pct"] = round((new_cost - old_cost) / old_cost * 100, 2)
+    summary["paired"] = _paired(entries)
     if judge is not None:
         judge_calls = [jc for jc in judge_res.values()]
         summary["judge_usage"] = {
@@ -1393,6 +1395,50 @@ def build_report(ps: PromptSet, old, new, judge, settings: Settings, old_res, ne
     }
 
 
+PAIRED_METHOD = "exact McNemar (two-sided binomial on discordant pairs)"
+
+
+def mcnemar_exact_p(b: int, c: int) -> float | None:
+    """Two-sided exact McNemar p-value from the discordant counts; None when there are none."""
+    n = b + c
+    if n == 0:
+        return None
+    tail = sum(math.comb(n, i) for i in range(min(b, c) + 1))
+    return float(min(Fraction(1), 2 * Fraction(tail, 2 ** n)))
+
+
+def _paired(entries: list[dict]) -> dict:
+    """Paired pass/fail counts over prompts where both calls succeeded. A side passes when
+    every per-prompt check passed on it. A prompt with no per-prompt checks has nothing that
+    can fail on the old side, so the old side passes; the new side uses the prompt outcome."""
+    b = c = both_pass = both_fail = 0
+    for e in entries:
+        if e["old"]["error"] is not None or e["new"]["error"] is not None:
+            continue
+        if e["checks"]:
+            old_pass = all(ch["passed_old"] for ch in e["checks"])
+            new_pass = all(ch["passed_new"] for ch in e["checks"])
+        else:
+            old_pass = True
+            new_pass = e["outcome"] == "pass"
+        if old_pass and new_pass:
+            both_pass += 1
+        elif not old_pass and not new_pass:
+            both_fail += 1
+        elif old_pass:
+            b += 1
+        else:
+            c += 1
+    return {
+        "old_pass_new_fail": b,
+        "old_fail_new_pass": c,
+        "both_pass": both_pass,
+        "both_fail": both_fail,
+        "p_value": mcnemar_exact_p(b, c),
+        "method": PAIRED_METHOD,
+    }
+
+
 def _round_cost(value: float | None) -> float | None:
     return None if value is None else round(value, 6)
 
@@ -1405,11 +1451,23 @@ def _fmt(value, digits: int | None = None) -> str:
     return str(value)
 
 
+def _fence_for(text: str) -> str:
+    """A backtick fence longer than any backtick run in the text (minimum three)."""
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    return "`" * max(3, longest + 1)
+
+
 def _md_block(text: str) -> list[str]:
-    shown = text if len(text) <= OUTPUT_SHOW_CHARS else text[:OUTPUT_SHOW_CHARS] + "..."
+    """The output exactly as returned, cut to OUTPUT_SHOW_CHARS, inside a fence that the
+    text cannot close."""
+    shown = text[:OUTPUT_SHOW_CHARS]
     if not shown:
         shown = "(empty)"
-    return ["```text", shown.replace("`", "'"), "```"]
+    fence = _fence_for(shown)
+    block = [fence + "text", shown, fence]
+    if len(text) > OUTPUT_SHOW_CHARS:
+        block.append(f"(first {OUTPUT_SHOW_CHARS} of {len(text)} characters)")
+    return block
 
 
 def _failed_checks(entry: dict) -> list[str]:
@@ -1446,6 +1504,11 @@ def render_markdown(payload: dict, entries: list[dict]) -> str:
     out.append(f"| Failed calls, old / new | {s['errors_old']} / {s['errors_new']} |")
     out.append(f"| Regressions | {s['regressions']} |")
     out.append(f"| Same as old | {s['same_as_old']} |\n")
+    pr = s["paired"]
+    p_text = "n/a" if pr["p_value"] is None else f"{pr['p_value']:.4g}"
+    out.append(f"Paired test (exact McNemar): b={pr['old_pass_new_fail']}, c={pr['old_fail_new_pass']}, p={p_text}")
+    out.append("With few prompts, a high p-value means the difference may be noise; "
+               "it does not prove the models are the same.\n")
     lat, tok, cost = s["latency_ms"], s["tokens"], s["cost"]
     out.append("## Latency, tokens and cost\n")
     out.append("| Measure | Old | New |")

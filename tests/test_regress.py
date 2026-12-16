@@ -1457,8 +1457,8 @@ class CompareTests(Base):
         _, payload, out_dir, _, _ = self.compare(old, new)
         self.assertTrue(payload["results"][0]["regression"])
         md = (out_dir / "regression.md").read_text(encoding="utf-8")
-        self.assertIn("'''evil''' text", md)
-        self.assertNotIn("```evil", md)
+        # The output appears exactly as returned, inside a fence longer than its backtick runs.
+        self.assertIn("````text\n```evil``` text\n````", md)
 
     def test_markdown_outputs_truncated_to_500(self):
         self.add_checks({"p1": {"must_contain": ["z"]}})
@@ -1466,7 +1466,7 @@ class CompareTests(Base):
         new = self.capture_side("new.jsonl", self.base_mapping(Q1="y" * 900))
         _, _, out_dir, _, _ = self.compare(old, new)
         md = (out_dir / "regression.md").read_text(encoding="utf-8")
-        self.assertIn("z" * 500 + "...", md)
+        self.assertIn("```text\n" + "z" * 500 + "\n```\n(first 500 of 900 characters)", md)
         self.assertNotIn("z" * 501, md)
 
     def test_markdown_has_header_summary_and_notes(self):
@@ -1810,6 +1810,115 @@ class LiveCompareTests(Base):
         for text in bundle:
             self.assertNotIn(FAKE_KEY, text)
         self.assertIn(scan.FULL_MASK, "".join(bundle))
+
+
+# ---------------------------------------------------------------- fences and paired test
+
+class FenceTests(unittest.TestCase):
+    def test_fence_is_longer_than_longest_backtick_run(self):
+        self.assertEqual(regress._fence_for("plain"), "```")
+        self.assertEqual(regress._fence_for("a ``` b"), "````")
+        self.assertEqual(regress._fence_for("x ```` y"), "`````")
+        self.assertEqual(regress._fence_for("`` and ` only"), "```")
+
+    def test_block_shows_text_exactly_with_triple_backticks(self):
+        text = "before ``` after"
+        block = regress._md_block(text)
+        self.assertEqual(block, ["````text", text, "````"])
+
+    def test_block_shows_text_exactly_with_quadruple_backticks(self):
+        text = "x ```` y ``` z"
+        block = regress._md_block(text)
+        self.assertEqual(block, ["`````text", text, "`````"])
+
+    def test_block_cut_at_500_with_count_note(self):
+        block = regress._md_block("q" * 1200)
+        self.assertEqual(block[1], "q" * 500)
+        self.assertEqual(block[-1], "(first 500 of 1200 characters)")
+
+    def test_short_block_has_no_count_note(self):
+        self.assertEqual(len(regress._md_block("short")), 3)
+
+    def test_empty_output_placeholder(self):
+        self.assertEqual(regress._md_block("")[1], "(empty)")
+
+
+class McNemarTests(unittest.TestCase):
+    def test_known_values(self):
+        self.assertIsNone(regress.mcnemar_exact_p(0, 0))
+        self.assertEqual(regress.mcnemar_exact_p(5, 0), 0.0625)
+        self.assertEqual(regress.mcnemar_exact_p(1, 1), 1.0)
+        self.assertEqual(regress.mcnemar_exact_p(10, 2), 0.03857421875)
+
+    def test_symmetric_in_b_and_c(self):
+        self.assertEqual(regress.mcnemar_exact_p(2, 9), regress.mcnemar_exact_p(9, 2))
+
+    def test_p_value_never_above_one(self):
+        for b in range(0, 8):
+            for c in range(0, 8):
+                p = regress.mcnemar_exact_p(b, c)
+                if p is not None:
+                    self.assertTrue(0 <= p <= 1)
+
+
+class PairedSummaryTests(Base):
+    def _entry(self, outcome, checks, old_err=None, new_err=None):
+        return {
+            "id": "x", "outcome": outcome, "regression": False,
+            "old": {"output": "", "error": old_err}, "new": {"output": "", "error": new_err},
+            "checks": checks, "comparisons": [],
+        }
+
+    def test_counts_use_per_prompt_checks_and_skip_errors(self):
+        entries = [
+            self._entry("fail", [{"name": "m", "passed_old": True, "passed_new": False, "detail": ""}]),  # b
+            self._entry("pass", [{"name": "m", "passed_old": False, "passed_new": True, "detail": ""}]),  # c
+            self._entry("pass", [{"name": "m", "passed_old": True, "passed_new": True, "detail": ""}]),   # both pass
+            self._entry("fail", [{"name": "m", "passed_old": False, "passed_new": False, "detail": ""}]), # both fail
+            self._entry("error", [], new_err="boom"),                                                     # skipped
+            self._entry("error", [], old_err="boom"),                                                     # skipped
+        ]
+        paired = regress._paired(entries)
+        self.assertEqual({k: paired[k] for k in ("old_pass_new_fail", "old_fail_new_pass", "both_pass", "both_fail")},
+                         {"old_pass_new_fail": 1, "old_fail_new_pass": 1, "both_pass": 1, "both_fail": 1})
+        self.assertEqual(paired["p_value"], 1.0)
+        self.assertEqual(paired["method"], "exact McNemar (two-sided binomial on discordant pairs)")
+
+    def test_no_checks_uses_prompt_outcome_for_new_side(self):
+        entries = [self._entry("fail", []), self._entry("pass", [])]
+        paired = regress._paired(entries)
+        self.assertEqual(paired["old_pass_new_fail"], 1)
+        self.assertEqual(paired["both_pass"], 1)
+
+    def test_no_discordant_pairs_gives_null_p(self):
+        paired = regress._paired([self._entry("pass", []), self._entry("pass", [])])
+        self.assertEqual((paired["old_pass_new_fail"], paired["old_fail_new_pass"]), (0, 0))
+        self.assertIsNone(paired["p_value"])
+
+    def test_end_to_end_paired_in_json_and_markdown_without_changing_result(self):
+        prompts = self.prompts_file()
+        old = self.dir / "old.jsonl"
+        new = self.dir / "new.jsonl"
+        refusal = ok(openai_payload(None, refusal="I'm sorry, but I can't help with that."))
+        self.use_transport(FakeTransport(chat_handler({"Q1": "a", "Q2": "b", "Q3": "c"})))
+        self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1", old))
+        self.use_transport(FakeTransport(chat_handler({"Q1": "a", "Q2": refusal, "Q3": "c"})))
+        self.run_quiet(regress.main_capture, chat_capture_args(prompts, "openai:gpt-4.1-mini", new))
+        out_dir = self.dir / "paired"
+        rc, _, _ = self.run_quiet(regress.main_compare, [
+            "--prompts", str(prompts), "--old", f"replay:{old}", "--new", f"replay:{new}",
+            "--out-dir", str(out_dir)])
+        payload = json.loads((out_dir / "regression.json").read_text(encoding="utf-8"))
+        paired = payload["summary"]["paired"]
+        # Q2: new output refuses, so the no-check prompt fails on new only (b=1); Q1 and Q3 pass on both.
+        self.assertEqual((paired["old_pass_new_fail"], paired["old_fail_new_pass"], paired["both_pass"], paired["both_fail"]),
+                         (1, 0, 2, 0))
+        self.assertEqual(paired["p_value"], 1.0)
+        self.assertEqual(rc, 1)  # 2 of 3 is below the 0.95 threshold, as before
+        md = (out_dir / "regression.md").read_text(encoding="utf-8")
+        self.assertIn("Paired test (exact McNemar): b=1, c=0, p=1", md)
+        self.assertIn("With few prompts, a high p-value means the difference may be noise; "
+                      "it does not prove the models are the same.", md)
 
 
 # ---------------------------------------------------------------- guards that sit behind other checks
