@@ -1,5 +1,20 @@
 # Changelog
 
+## 1.4.0
+
+- New migration kit, run as `python3 migkit.py <command>`:
+  - `azure-iac PATH`: finds Azure OpenAI and Foundry model deployments in Bicep, ARM, Terraform and YAML (including azd `ai.yaml`) files, and resolves literal, parameter, variable, local and azd `${NAME=default}` values. Reports each deployment's retirement date, match, deployment type and upgrade outlook, and flags Provisioned, Batch and NoAutoUpgrade deployments for manual migration.
+  - `azure-inventory FILE...`: reads the output of `az cognitiveservices account deployment list -o json` (from files or `-` for stdin). Subscription IDs are not written to the reports.
+  - `capture` and `compare`: a regression harness for a prompt set. It calls OpenAI, Azure OpenAI, Anthropic and Gemini only when given a live model spec; a `replay:` spec compares against a saved capture file. Checks include expected text, JSON, a JSON Schema subset, substrings, regular expressions and length limits, with length, refusal, same-as-old and optional judge comparisons. Cost figures come only from a prices file that you supply.
+  - `report`: combines scan, Azure and regression reports into `handover.md` and `handover.json`, with a timeline, manual migration list, regression summary and open items.
+- New files: `azure_scan.py`, `regress.py`, `handover.py` and `migkit.py`.
+- `data/azure_retirements.json`: Azure model retirement dates, fetched 2026-12-16 from Microsoft's retirement schedule page (176 rows, with the lifecycle statements kept as `lifecycle_quotes`).
+- `tools/azure_data_from_html.py`: builds the Azure data file from a saved copy of the schedule page. It never fetches anything.
+- `examples/prompts.example.jsonl` and `examples/prices.example.json`: a sample prompt set and a prices template with zero values.
+- Provider API calls do not follow HTTP redirects.
+- `compare` prints an exact McNemar test on the paired pass and fail results. It is informational and does not change the PASS or FAIL result.
+- README: new Migration kit section, the intro mentions the kit, and the deployment-name limitation points to `azure-iac` and `azure-inventory`.
+
 ## 1.3.0
 
 - New composite GitHub Action (`action.yml`): `uses: PitchToShip/model-retirement-scan@main`. Inputs: `path` (default `.`), `fail-within` (default empty, which fails on any finding), `provider` (default `all`), `ignore-case` (default `false`) and `out-dir` (default `model-retirement-report`). Outputs: `findings` (count) and `report-path`. The action runs the scanner from its own folder with the runner's `python3`, passes inputs through environment variables, writes the Markdown report to the job summary, and refuses to scan a path that contains its own folder.

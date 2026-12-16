@@ -274,6 +274,9 @@ def _azure_rows(loaded: Loaded) -> list[Row]:
         outlook = d.get("upgrade_outlook") or NO_VALUE
         if d.get("match") == "fine-tuned":
             outlook = f"Fine-tuned model. {outlook}" if outlook != NO_VALUE else "Fine-tuned model."
+        extra = [str(n) for n in (d.get("notes_resolution") or []) if str(n).strip()]
+        if extra:
+            outlook = f"{outlook} ({'; '.join(extra)})" if outlook != NO_VALUE else "; ".join(extra)
         names = tuple(str(n).lower() for n in (d.get("model_name"), d.get("deployment_name")) if n)
         rows.append(Row(
             when=when, what=what, label=f"{name} ({where})", where=where,

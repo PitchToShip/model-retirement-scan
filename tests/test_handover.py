@@ -350,6 +350,22 @@ class TimelineTests(HandoverCase):
         _, md = self.ok(azures=[str(AZ_IAC)])
         self.assertIn("\\[parameters('modelName')\\]", md)
 
+    def test_azure_resolution_notes_reach_the_timeline(self):
+        doc = json.loads(AZ_IAC.read_text(encoding="utf-8"))
+        doc["deployments"][0]["notes_resolution"] = ["deployed only when: useEval"]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "azure-report.json"
+            path.write_text(json.dumps(doc), encoding="utf-8")
+            payload, md = self.ok(azures=[str(path)])
+        self.assertIn("(deployed only when: useEval)", md)
+        row = next(r for r in payload["timeline"] if r["where"] == "infra/main.bicep:14")
+        self.assertIn("deployed only when: useEval", row["notes"])
+
+    def test_azure_without_resolution_notes_is_unchanged(self):
+        payload, _ = self.ok(azures=[str(AZ_IAC)])
+        row = next(r for r in payload["timeline"] if r["where"] == "infra/main.bicep:14")
+        self.assertNotIn("(", row["notes"])
+
     def test_source_matches_provider(self):
         payload, _ = self.ok(scans=[str(SCAN_FIX)])
         by_what = {r["what"]: r for r in payload["timeline"]}
