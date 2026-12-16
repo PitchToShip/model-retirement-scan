@@ -11,6 +11,17 @@
     "retired": "Retired model versions return 410 Gone for all inference requests.",
     "extensions": "Microsoft states retirement dates are not extendable."
   },
+  "lifecycle_quotes": [
+    "For Global Standard, Data Zone Standard, and Standard deployment types, Microsoft manages automatic upgrades when a model version is retired:",
+    "Provisioned deployments are NOT auto-upgraded. Provisioned customers must manually migrate to the replacement model.",
+    "Replacement model becomes available to test in provisioned regions where the predecessor is retiring approximately 30 days before retirement, giving provisioned customers a manual migration window.",
+    "For Provisioned deployments, you must ensure quota is available for the target model before migrating.",
+    "NoAutoUpgrade (never auto-upgrade—deployment stops working at retirement)",
+    "Batch deployments follow the side-by-side (multi-deployment) migration approach",
+    "The shared retirement date doesn't imply automatic upgrades for Global Batch offers.",
+    "Retirement dates aren't extendable.",
+    "Removed from service. All inference requests return 410 Gone."
+  ],
   "footnotes": {
     "Foundry Models sold by Azure / Azure OpenAI:2": "All active customer-facing base-model inference offers for gpt-4o version 2024-05-13 in Azure public cloud retire on January 14, 2027, in all applicable regions. These offers include Global Standard, Data Zone Standard, Regional Provisioned, Global Provisioned, Data Zone Provisioned, and Global Batch. Regional Standard deployments retired on March 31, 2026; that date is unchanged.",
     "Foundry Models sold by Azure / Azure OpenAI:3": "April 14, 2027 applies to all active customer-facing base-model inference offers in all applicable regions in Azure public cloud for gpt-4o versions 2024-08-06 and 2024-11-20, gpt-4o-mini version 2024-07-18, and gpt-4.1-mini version 2025-04-14. Already-retired Regional Standard deployments remain retired. For fine-tuning training and deployment retirement dates, see the separate schedules below.",

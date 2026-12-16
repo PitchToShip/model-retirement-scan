@@ -191,6 +191,24 @@ def convert(page: str, fetched: str) -> dict:
             "retired": "Retired model versions return 410 Gone for all inference requests.",
             "extensions": "Microsoft states retirement dates are not extendable.",
         },
+        # Verbatim sentences from the lifecycle page (LIFECYCLE_URL), read on the fetch date.
+        # The converter does not read that page: update these by hand when it changes.
+        "lifecycle_quotes": [
+            "For Global Standard, Data Zone Standard, and Standard deployment types, Microsoft "
+            "manages automatic upgrades when a model version is retired:",
+            "Provisioned deployments are NOT auto-upgraded. Provisioned customers must manually "
+            "migrate to the replacement model.",
+            "Replacement model becomes available to test in provisioned regions where the "
+            "predecessor is retiring approximately 30 days before retirement, giving provisioned "
+            "customers a manual migration window.",
+            "For Provisioned deployments, you must ensure quota is available for the target model "
+            "before migrating.",
+            "NoAutoUpgrade (never auto-upgrade—deployment stops working at retirement)",
+            "Batch deployments follow the side-by-side (multi-deployment) migration approach",
+            "The shared retirement date doesn't imply automatic upgrades for Global Batch offers.",
+            "Retirement dates aren't extendable.",
+            "Removed from service. All inference requests return 410 Gone.",
+        ],
         "footnotes": _footnotes(page),
         "models": models,
     }
