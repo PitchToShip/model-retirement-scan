@@ -519,6 +519,33 @@ class BicepFile:
     resources: list         # Resource, nested ones included
     usings: list            # strings from `using '...'`
     modules: list = field(default_factory=list)  # module bodies (Node), walked for configs
+    refs: dict = field(default_factory=dict)     # statement name -> names used as `name.member`
+
+
+def _split_top_commas(toks: list) -> list:
+    """Split a token run on commas at bracket depth 0."""
+    parts: list = [[]]
+    depth = 0
+    for t in toks:
+        if t.kind == "op":
+            if t.value in OPENERS:
+                depth += 1
+            elif t.value in CLOSERS:
+                depth -= 1
+            elif t.value == "," and depth == 0:
+                parts.append([])
+                continue
+        parts[-1].append(t)
+    return parts
+
+
+def _strip_nl(toks: list) -> list:
+    start, end = 0, len(toks)
+    while start < end and toks[start].kind == "nl":
+        start += 1
+    while end > start and toks[end - 1].kind == "nl":
+        end -= 1
+    return toks[start:end]
 
 
 def _match_index(toks: list, k: int) -> int | None:
@@ -544,6 +571,7 @@ class _BicepParser:
         self.i = 0
         self.resources: list[Resource] = []
         self.modules: list[Node] = []
+        self.refs: dict = {}
 
     # token helpers
     def peek(self, k: int = 0) -> Tok:
@@ -666,6 +694,7 @@ class _BicepParser:
     def node_from_tokens(self, toks: list[Tok]) -> Node:
         """Build the node for one value's tokens: ternary, `??`, `if (...)`, object, array,
         literal, or an expression kept as text."""
+        toks = _strip_nl(toks)
         if not toks:
             return Node("expr", 0, text="", value=None)
         if self.is_op(toks[0], "(") and _match_index(toks, 0) == len(toks) - 1 and len(toks) > 2:
@@ -724,6 +753,15 @@ class _BicepParser:
             if t.kind == "id" and t.value in ("true", "false", "null"):
                 return Node("lit", line, text=t.raw,
                             value={"true": True, "false": False, "null": None}[t.value])
+        if toks[0].kind == "id" and len(toks) > 2 and self.is_op(toks[1], "(") \
+                and _match_index(toks, 1) == len(toks) - 1:
+            # a call such as concat(a, b): each argument is a value, so configs inside are found
+            args = []
+            for seg in _split_top_commas(toks[2:-1]):
+                seg = _strip_nl(seg)
+                if seg:
+                    args.append(self.node_from_tokens(seg))
+            return Node("call", line, text=text, value=toks[0].value, items=args)
         value = text if DOTTED_RE.fullmatch(text) else None
         return Node("expr", line, text=text, value=value)
 
@@ -891,11 +929,27 @@ class _BicepParser:
             except _Skip:
                 self.i = start
                 self._skip_line()
+            self._record_refs(start, t)
             if self.i == start:
                 tok = self.next()
                 raise ParseError(f"line {tok.line}: unexpected {tok.raw!r}")
         return BicepFile(params=params, variables=variables, resources=self.resources,
-                         usings=usings, modules=self.modules)
+                         usings=usings, modules=self.modules, refs=self.refs)
+
+    def _record_refs(self, start: int, t: Tok) -> None:
+        """Record the names a top-level statement uses as `name.member` (dedup input)."""
+        if t.kind != "id" or t.value not in ("param", "var", "resource", "module"):
+            return
+        if start + 1 >= len(self.toks) or self.toks[start + 1].kind != "id":
+            return
+        seg = self.toks[start:self.i]
+        heads = set()
+        for k in range(len(seg) - 2):
+            a, b, c = seg[k], seg[k + 1], seg[k + 2]
+            if a.kind == "id" and b.kind == "op" and b.value in (".", "?.", ".?") and c.kind == "id":
+                if k == 0 or not (seg[k - 1].kind == "op" and seg[k - 1].value == "."):
+                    heads.add(a.value)
+        self.refs.setdefault(self.toks[start + 1].value, set()).update(heads)
 
 
 def parse_bicep(src: str) -> BicepFile:
@@ -1752,7 +1806,8 @@ def _loopish(text: str | None, loopvars: set) -> bool:
 def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
                     source: str, kind: str, file: str | None = None, line: int | None = None,
                     arm: bool = False, resource_group: str | None = None,
-                    account: str | None = None, loopvars: set | None = None) -> Deployment:
+                    account: str | None = None, loopvars: set | None = None,
+                    extra_notes: tuple = ()) -> Deployment:
     """Build a Deployment record from field nodes, resolving them against env. A resource
     inside a loop (`loopvars` given) whose model values are loop-variable members gets
     match "loop": its items are the config records of the loop's input."""
@@ -1787,6 +1842,9 @@ def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
         dep.match = "loop"
         dep.upgrade_outlook = None
         dep.needs_manual_migration = False
+    for note in extra_notes:
+        if note not in notes:
+            notes.append(note)
     dep.notes_resolution = notes
     return dep
 
@@ -1820,33 +1878,55 @@ def _is_deployment_type(type_name: str | None, parent_type: str | None) -> bool:
     return t == "deployments" and (parent_type or "").lower() == ARM_ACCOUNT_TYPE
 
 
-def _iter_config(node: Node | None, depth: int = 0, skip_props: bool = False):
-    """Every model configuration object under a node (pre-order), including ones inside
-    loops and conditionals. Resource bodies must be excluded by the caller.
+def _short(text: str) -> str:
+    """A condition's source text on one line, trimmed to 80 characters."""
+    return " ".join((text or "").split())[:80]
 
-    `skip_props` (plain JSON) leaves out `properties` values: an `az` inventory export or
-    a resource body has a `properties.model` that describes a deployment, not a config."""
+
+def _iter_config_ctx(node: Node | None, depth: int = 0, skip_props: bool = False, conds: tuple = ()):
+    """Every model configuration object under a node (pre-order), with the conditions it is
+    deployed under. Ternary branches add "deployed only when: <cond>" (true branch) or
+    "deployed only when not: <cond>" (else branch); nested ternaries add one note each. An
+    `if (cond)` value adds "conditional: <cond>".
+
+    Resource bodies must be excluded by the caller. `skip_props` (plain JSON) leaves out
+    `properties` values: an `az` inventory export or a resource body has a `properties.model`
+    that describes a deployment, not a config."""
     if node is None or depth > MAX_DEPTH * 10:
         return
     if node.kind == "obj":
         if config_fields(node) is not None:
-            yield node
+            yield node, conds
         for key, value, _ in node.members or []:
             if skip_props and key == "properties":
                 continue
-            yield from _iter_config(value, depth + 1, skip_props)
-    elif node.kind == "arr":
+            yield from _iter_config_ctx(value, depth + 1, skip_props, conds)
+    elif node.kind in ("arr", "call"):
         for item in node.items or []:
-            yield from _iter_config(item, depth + 1, skip_props)
-    elif node.kind in ("for", "cond", "json"):
-        yield from _iter_config(node.body, depth + 1, skip_props)
-    elif node.kind in ("tern", "coal"):
-        yield from _iter_config(node.body, depth + 1, skip_props)
-        yield from _iter_config(node.orelse, depth + 1, skip_props)
+            yield from _iter_config_ctx(item, depth + 1, skip_props, conds)
+    elif node.kind in ("for", "json"):
+        yield from _iter_config_ctx(node.body, depth + 1, skip_props, conds)
+    elif node.kind == "cond":
+        label = f"conditional: {_short(node.cond or '')}"
+        yield from _iter_config_ctx(node.body, depth + 1, skip_props, conds + (label,))
+    elif node.kind == "tern":
+        c = _short(node.cond or "")
+        yield from _iter_config_ctx(node.body, depth + 1, skip_props, conds + (f"deployed only when: {c}",))
+        yield from _iter_config_ctx(node.orelse, depth + 1, skip_props,
+                                    conds + (f"deployed only when not: {c}",))
+    elif node.kind == "coal":
+        yield from _iter_config_ctx(node.body, depth + 1, skip_props, conds)
+        label = f"conditional: {_short(node.body.text if node.body else '')} is empty"
+        yield from _iter_config_ctx(node.orelse, depth + 1, skip_props, conds + (label,))
+
+
+def _iter_config(node: Node | None, depth: int = 0, skip_props: bool = False):
+    for obj, _ in _iter_config_ctx(node, depth, skip_props):
+        yield obj
 
 
 def _emit_config(res: AzureResult, data: AzureData, today: dt.date, obj: Node, env: dict,
-                 origin: str, arm: bool, strict: bool, names: set) -> None:
+                 origin: str, arm: bool, strict: bool, names: set, conds: tuple = ()) -> None:
     """Add a config record. `strict` (plain JSON, not ARM) reports only literal names that
     are in the Azure data."""
     fields = config_fields(obj)
@@ -1858,12 +1938,47 @@ def _emit_config(res: AzureResult, data: AzureData, today: dt.date, obj: Node, e
             return
     res.deployments.append(make_deployment(
         fields, env, data, today, source="iac", kind="config", file=origin,
-        line=obj.line or None, arm=arm))
+        line=obj.line or None, arm=arm, extra_notes=conds))
 
 
 def _emit_all_config(res, data, today, node, env, origin, arm=False, strict=False, names=frozenset()):
-    for obj in _iter_config(node, skip_props=strict):
-        _emit_config(res, data, today, obj, env, origin, arm, strict, names)
+    for obj, conds in _iter_config_ctx(node, skip_props=strict):
+        _emit_config(res, data, today, obj, env, origin, arm, strict, names, conds)
+
+
+def _emit_var(res, data, today, node, env, origin, *, referenced: bool, arm=False,
+              strict=False, names=frozenset()) -> None:
+    """Walk a variable or local value. A flat config object that another statement reads
+    member by member (`var.member`) is not reported itself: its values reach the report
+    through the record that references them. Its nested configs are still walked."""
+    if referenced and node is not None and node.kind == "obj" and config_fields(node) is not None:
+        for _, value, _ in node.members or []:
+            _emit_all_config(res, data, today, value, env, origin, arm=arm, strict=strict, names=names)
+        return
+    _emit_all_config(res, data, today, node, env, origin, arm=arm, strict=strict, names=names)
+
+
+_TF_REF_RE = re.compile(r"\b(local|var)\.([A-Za-z_][\w-]*)\.")
+
+
+def _node_refs(node: Node | None, depth: int = 0) -> set:
+    """`local.x.y` and `var.x.y` member references inside a value, as "local.x" / "var.x"."""
+    out: set = set()
+    if node is None or depth > MAX_DEPTH * 10:
+        return out
+    if node.text:
+        out.update(f"{m.group(1)}.{m.group(2)}" for m in _TF_REF_RE.finditer(node.text))
+    for _, value, _ in node.members or []:
+        out |= _node_refs(value, depth + 1)
+    for item in node.items or []:
+        out |= _node_refs(item, depth + 1)
+    for child in (node.body, node.orelse):
+        out |= _node_refs(child, depth + 1)
+    return out
+
+
+def _referenced_by_others(name: str, refs: dict) -> bool:
+    return any(name in heads for owner, heads in refs.items() if owner != name)
 
 
 def _hbody_node(body: HBody, line: int) -> Node:
@@ -1929,8 +2044,9 @@ def _process_bicep(res, data, today, group: list, names: set, param_jsons: list)
         for name, node in bf.params.items():
             if name not in overridden:
                 _emit_all_config(res, data, today, node, env, tpl.rel)
-        for node in bf.variables.values():
-            _emit_all_config(res, data, today, node, env, tpl.rel)
+        for name, node in bf.variables.items():
+            _emit_var(res, data, today, node, env, tpl.rel,
+                      referenced=_referenced_by_others(name, bf.refs))
     for bp in bicepparams:
         penv = {k: v for k, v in bp.tree.params.items() if v is not None}
         for name, node in bp.tree.params.items():
@@ -1986,6 +2102,22 @@ def _process_terraform(res, data, today, group: list, names: set) -> None:
         env.setdefault(f"var.{name}", value)
     for name, (node, _) in locals_.items():
         env[f"local.{name}"] = node
+    # which blocks read `local.x.y` / `var.x.y` (decides whether a flat config is reported)
+    units: dict = {}
+    for s in files:
+        for blk in s.tree.body.blocks:
+            if blk.type == "variable" and blk.labels and blk.labels[0]:
+                for a in blk.body.attrs:
+                    if a.name == "default":
+                        units[("var", blk.labels[0])] = _node_refs(a.value)
+            elif blk.type == "locals":
+                for a in blk.body.attrs:
+                    units[("local", a.name)] = _node_refs(a.value)
+            else:
+                units[("block", s.rel, blk.line)] = _node_refs(_hbody_node(blk.body, blk.line))
+
+    def tf_referenced(kind: str, name: str) -> bool:
+        return any(f"{kind}.{name}" in refs for key, refs in units.items() if key != (kind, name))
     for s in files:
         for blk in s.tree.body.blocks:
             if blk.type != "resource" or not blk.labels:
@@ -2016,9 +2148,9 @@ def _process_terraform(res, data, today, group: list, names: set) -> None:
                 _emit_all_config(res, data, today, _hbody_node(blk.body, blk.line), env, s.rel)
     for name, (node, origin) in defaults.items():
         if name not in overrides:
-            _emit_all_config(res, data, today, node, env, origin)
+            _emit_var(res, data, today, node, env, origin, referenced=tf_referenced("var", name))
     for name, (node, origin) in locals_.items():
-        _emit_all_config(res, data, today, node, env, origin)
+        _emit_var(res, data, today, node, env, origin, referenced=tf_referenced("local", name))
     for s in tfvars_all:
         for a in s.tree.body.attrs:
             _emit_all_config(res, data, today, a.value, env, s.rel)

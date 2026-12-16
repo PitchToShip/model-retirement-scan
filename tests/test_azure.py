@@ -1123,21 +1123,22 @@ class BicepSyntaxTests(unittest.TestCase):
         self.assertIn("b", f.variables)
 
     def test_multi_line_ternary_version_resolves_to_its_default(self):
-        # `deploymentVersion: !empty(v)` then `? v` and `: '2024-08-06'` on the next lines
-        dep = at(self.result, 13, kind="config")
+        # `deploymentVersion: !empty(v)` then `? v` and `: '2024-08-06'` on the next lines; the
+        # var object is read through the record that references it (line 28)
+        dep = at(self.result, 28, kind="config")
         self.assertEqual(dep.model_name, "gpt-4o")
         self.assertEqual(dep.model_version, "2024-08-06")
         self.assertEqual(dep.match, "retiring")
 
     def test_default_used_is_recorded_in_notes_resolution(self):
-        dep = at(self.result, 13, kind="config")
+        dep = at(self.result, 28, kind="config")
         self.assertIn("default used: parameter chatModelVersion is empty or unset", dep.notes_resolution)
         self.assertIn("default used: parameter chatModelName is empty or unset", dep.notes_resolution)
 
     def test_coalesce_and_parenthesised_comparison_resolve(self):
         # `embeddingModelName ?? 'text-embedding-3-large'`, and a parenthesised ternary whose
         # condition compares an empty parameter: '' is not equal to the ada literal, so '1'
-        dep = at(self.result, 19, kind="config")
+        dep = at(self.result, 43, kind="config")
         self.assertEqual(dep.model_name, "text-embedding-3-large")
         self.assertEqual(dep.model_version, "1")
         self.assertIn("default used: parameter embeddingModelName is empty or unset", dep.notes_resolution)
@@ -1288,3 +1289,67 @@ class JsonLineTests(unittest.TestCase):
         self.assertEqual(root.members[0][0], 'a"b')
         self.assertEqual(root.members[0][1].value, "xé")
         self.assertEqual(json.loads(text), {'a"b': "xé", "n": [1, 2.5, True, None]})
+
+
+class ConditionalConfigTests(unittest.TestCase):
+    """Configs inside function arguments and ternary branches (search-demo openAiDeployments),
+    and the rule that a flat var read member by member is not reported twice."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.result = scan_fixture("bicep-conditions")
+
+    def test_config_in_a_concat_argument_is_found(self):
+        # the first argument of concat(...) is a literal array; its object is a config
+        dep = at(self.result, 9, kind="config")
+        self.assertEqual(dep.deployment_name, "gpt-4o-mini")
+        self.assertEqual(dep.model_version, "2024-07-18")
+
+    def test_config_in_the_true_branch_gets_deployed_only_when(self):
+        dep = at(self.result, 11, kind="config")
+        self.assertEqual(dep.deployment_name, "inTrue")
+        self.assertEqual(dep.notes_resolution, ["deployed only when: useA"])
+
+    def test_config_in_the_false_branch_gets_deployed_only_when_not(self):
+        dep = at(self.result, 13, kind="config")
+        self.assertEqual(dep.deployment_name, "inFalse")
+        self.assertEqual(dep.notes_resolution, ["deployed only when not: useB"])
+
+    def test_nested_ternary_gets_one_note_per_enclosing_condition(self):
+        dep = at(self.result, 15, kind="config")
+        self.assertEqual(dep.deployment_name, "nestedInner")
+        self.assertEqual(dep.notes_resolution,
+                         ["deployed only when: useA", "deployed only when not: useB"])
+
+    def test_if_value_is_marked_conditional(self):
+        dep = at(self.result, 6, kind="config")
+        self.assertEqual(dep.deployment_name, "ifval")
+        self.assertEqual(dep.notes_resolution, ["conditional: useA"])
+
+    def test_concat_is_a_call_node_with_parsed_arguments(self):
+        f = azure_scan.parse_bicep((FIX / "bicep-conditions" / "main.bicep").read_text(encoding="utf-8"))
+        deps = f.variables["deps"]
+        self.assertEqual(deps.kind, "call")
+        self.assertEqual(len(deps.items), 4)
+
+    def test_var_read_member_by_member_is_not_reported_itself(self):
+        # `shared` (line 5) is read as shared.modelName by the concat argument: its values come
+        # through the referencing record (line 9), so there is no record at line 5
+        self.assertEqual([d for d in self.result.deployments if d.line == 5], [])
+        self.assertEqual(sum(1 for d in self.result.deployments if d.model_name == "gpt-4o-mini"), 1)
+
+    def test_unreferenced_flat_var_is_still_reported(self):
+        dep = at(self.result, 4, kind="config")
+        self.assertEqual(dep.model_name, "gpt-4o")
+        self.assertEqual(dep.model_version, "2024-05-13")
+
+    def test_terraform_local_read_by_member_is_not_reported_unused_is_reported(self):
+        result = scan_fixture("terraform-locals")
+        self.assertEqual([d for d in result.deployments if d.line == 2], [])  # locals.shared
+        self.assertEqual(at(result, 3, file="main.tf", kind="config").model_name, "gpt-4o")
+        item = at(result, 5, file="main.tf", kind="config")
+        self.assertEqual(item.model_name, "gpt-4o-mini")  # through the referencing item
+
+    def test_condition_text_is_one_line_and_at_most_80_characters(self):
+        self.assertEqual(azure_scan._short("a\n   b"), "a b")
+        self.assertEqual(len(azure_scan._short("x" * 200)), 80)
