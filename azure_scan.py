@@ -198,8 +198,15 @@ def days_between(today: dt.date, date: dt.date | None) -> int | None:
     return None if date is None else (date - today).days
 
 
+FT_NOT_IN_SCHEDULE = ("fine-tuned model; this base version is not in Microsoft's fine-tuned "
+                      "schedule")
+
+
 def _candidates(data: AzureData, name: str) -> list[dict]:
-    rows = _rows_for(data, name, "base")
+    return _candidate_rows(_rows_for(data, name, "base"))
+
+
+def _candidate_rows(rows: list) -> list[dict]:
     out = [{"version": r.get("version"), "retirement_date": r.get("retirement_date"),
             "replacement": r.get("replacement")} for r in rows]
     out.sort(key=lambda c: (c["retirement_date"] or "9999-99-99", c["version"] or ""))
@@ -237,6 +244,9 @@ class Deployment:
     needs_manual_migration: bool = False
     # Why a value was resolved from a default (e.g. an empty azd parameter), for the report.
     notes_resolution: list[str] = field(default_factory=list)
+    # The SKU (deployment type) could not be resolved for a retiring deployment: whether it is
+    # Provisioned must be checked by hand. Not counted as needing manual migration.
+    type_unknown: bool = False
 
 
 def _split_finetuned(model_name: str, version: str | None) -> tuple[str, str | None]:
@@ -264,10 +274,19 @@ def classify(dep: Deployment, data: AzureData, today: dt.date, *, fine_tuned: bo
         if dep.model_version is None:
             dep.model_version = version
         rows = _rows_for(data, base, "fine-tuned")
-        row = _pick_row([r for r in rows if r.get("version") == dep.model_version]) \
-            or _pick_row(rows)
+        if not rows:
+            dep.match = "not-listed"
+            return
+        if dep.model_version is None:
+            dep.match = "version-not-pinned"
+            dep.candidates = _candidate_rows(rows)
+            return
+        # Only the exact version is evaluated: another version of the same model has its own
+        # retirement date, so it must not stand in for this one.
+        row = _pick_row([r for r in rows if r.get("version") == dep.model_version])
         if row is None:
             dep.match = "not-listed"
+            dep.notes_resolution = [FT_NOT_IN_SCHEDULE]
             return
         _fill_from_row(dep, data, row, today)
         dep.match = "fine-tuned"
@@ -1727,6 +1746,32 @@ def _resolve_choice(node: Node, env: dict, arm: bool, depth: int) -> tuple:
     return scalar(node.body, env, arm, depth + 1)
 
 
+INTERP_RE = re.compile(r"\$\{([A-Za-z_][\w.-]*)\}")
+
+
+def _interp_value(node: Node, env: dict, arm: bool, depth: int) -> tuple:
+    """`'${kind}Managed'`: resolved when every `${name}` is a literal (or a parameter or
+    variable whose value is one); otherwise None with the source text."""
+    raw = node.text or ""
+    if len(raw) < 2 or raw[0] not in "'\"":
+        return None, node.text or None
+    body = raw[1:-1]
+    parts: list = []
+    pos = 0
+    for m in INTERP_RE.finditer(body):
+        val, _ = scalar(Node("expr", 0, text=m.group(0), value=m.group(1)), env, arm, depth + 1)
+        if val is None or isinstance(val, (dict, list, bool)):
+            return None, node.text or None
+        parts.append(body[pos:m.start()])
+        parts.append(str(_version_text(val)))
+        pos = m.end()
+    parts.append(body[pos:])
+    text = "".join(parts)
+    if "${" in text or "%{" in text:
+        return None, node.text or None
+    return text, None
+
+
 def scalar(node: Node | None, env: dict, arm: bool = False, depth: int = 0) -> tuple:
     """Resolve a value to (python value, None) or (None, raw expression text).
 
@@ -1742,7 +1787,7 @@ def scalar(node: Node | None, env: dict, arm: bool = False, depth: int = 0) -> t
         return node.value, None
     if node.kind == "str":
         if node.interp:
-            return None, node.text or None
+            return _interp_value(node, env, arm, depth)
         v = node.value
         if not isinstance(v, str):
             return v, None
@@ -1769,8 +1814,8 @@ def _as_int(value) -> int | None:
         return value
     if isinstance(value, float) and value.is_integer():
         return int(value)
-    if isinstance(value, str) and value.strip().isdigit():
-        return int(value.strip())
+    if isinstance(value, str) and re.fullmatch(r"[0-9]+", value.strip()):
+        return int(value.strip())  # ASCII digits only: str.isdigit() accepts "²" and int() fails
     return None
 
 
@@ -1866,6 +1911,16 @@ def _loopish(text: str | None, loopvars: set) -> bool:
     return text.split(".")[0] in loopvars or text.startswith("each.") or "count.index" in text
 
 
+def _version_text(value) -> str | None:
+    """A version as written in the data: 1.0 (a JSON number) reads as "1"; other values
+    are kept as they are."""
+    if value is None:
+        return None
+    if isinstance(value, float) and value.is_integer():
+        return str(int(value))
+    return str(value)
+
+
 def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
                     source: str, kind: str, file: str | None = None, line: int | None = None,
                     arm: bool = False, resource_group: str | None = None,
@@ -1889,7 +1944,7 @@ def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
     dep.model_name = mv if isinstance(mv, str) else None
     dep.model_name_expr = me
     vv, ve = scalar(fields.get("model_version"), env, arm)
-    dep.model_version = None if vv is None else str(vv)
+    dep.model_version = _version_text(vv)
     dep.model_version_expr = ve
     fv, _ = scalar(fields.get("model_format"), env, arm)
     dep.model_format = fv if isinstance(fv, str) else None
@@ -1906,10 +1961,12 @@ def make_deployment(fields: dict, env: dict, data: AzureData, today: dt.date, *,
         dep.match = "loop"
         dep.upgrade_outlook = None
         dep.needs_manual_migration = False
+    merged = list(dep.notes_resolution) + [n for n in notes if n not in dep.notes_resolution]
     for note in extra_notes:
-        if note not in notes:
-            notes.append(note)
-    dep.notes_resolution = notes
+        if note not in merged:
+            merged.append(note)
+    dep.notes_resolution = merged
+    dep.type_unknown = dep.deployment_type == "unknown" and dep.match in ("retiring", "fine-tuned")
     return dep
 
 
@@ -2342,9 +2399,8 @@ def _process_json(res, data, today, group: list, names: set, param_jsons: list) 
         if _is_arm_doc(s.tree):
             _process_arm_template(res, data, today, s, _param_json_for(s, param_jsons), names)
             continue
-        # Plain JSON: a config is reported only when its literal model name is in the data.
-        _emit_all_config(res, data, today, s.node or json_to_node(s.tree), {}, s.rel,
-                         arm=False, strict=True, names=names)
+        # Plain JSON (package.json, settings.json, a Terraform JSON file without .tf, ...) gives
+        # no deployment records. The code scanner reports model IDs in those files.
 
 
 def _iac_kind(name: str) -> str | None:
@@ -2520,6 +2576,8 @@ def _inventory_docs(text: str, label: str) -> list:
             break
         try:
             value, idx = decoder.raw_decode(text, idx)
+        except RecursionError:
+            raise ToolError(f"{label} nests too deeply to read")
         except ValueError as e:
             raise ToolError(f"{label} is not JSON: {e}")
         docs.append(value)
@@ -2581,9 +2639,17 @@ def parse_inventory(paths: list[str], data: AzureData, today: dt.date, stdin=Non
 
 
 def _element_stream(docs: list, label: str):
+    """Deployment objects in order. A `{"value": [...]}` wrapper is unwrapped at any level,
+    including inside an array of pages (iterative, so deep input cannot exhaust the stack)."""
     for doc in docs:
-        for element in _inventory_elements(doc, label):
-            yield element
+        pending = list(reversed(_inventory_elements(doc, label)))
+        while pending:
+            element = pending.pop()
+            if isinstance(element, dict) and "properties" not in element \
+                    and isinstance(element.get("value"), list):
+                pending.extend(reversed(element["value"]))
+            else:
+                yield element
 
 
 ID_PARTS_RE = re.compile(
@@ -2641,8 +2707,89 @@ def summarise_azure(result: AzureResult) -> dict:
         # a loop deploys items it does not name itself; with no config records found, the
         # reader has to check the loop's inputs by hand
         "loop_without_configs": loops > 0 and configs == 0,
+        "type_unknown_retiring": sum(1 for d in deps if d.type_unknown),
         "earliest_retirement": earliest,
     }
+
+
+SUBSCRIPTION_PATH_RE = re.compile(r"/subscriptions/[^/\"'\s]*")
+GUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
+
+
+PATH_KEYS = frozenset({"file", "scanned_root", "inputs", "root", "source_url", "lifecycle_url"})
+
+
+def _redact_path(text: str) -> str:
+    """Subscription ids and GUIDs out of a path. Paths get no secret masking: its long-token
+    rule would hide the file name a reader needs (examples/.../main.tf becomes exam****.tf)."""
+    text = SUBSCRIPTION_PATH_RE.sub("/subscriptions/<redacted>", text)
+    return GUID_RE.sub("<guid>", text)
+
+
+# Letters-only identifiers (template parameter names such as contentUnderstandingDeploymentName)
+# are kept out of the long-token mask: real keys and tokens contain digits.
+_IDENT_RE = re.compile(r"(?<![A-Za-z0-9+/_\-])[A-Za-z_]{32,}(?![A-Za-z0-9+/_\-])")
+
+
+def _redact(text: str) -> str:
+    """Free text: subscription ids and GUIDs removed, then the shared secret masks."""
+    text = _redact_path(text)
+    kept: dict = {}
+
+    def hold(m: re.Match) -> str:
+        token = f"IDENTHOLE{len(kept)}X"
+        kept[token] = m.group(0)
+        return token
+
+    text = scan.mask_secrets(_IDENT_RE.sub(hold, text))
+    for token, ident in kept.items():
+        text = text.replace(token, ident)
+    return text
+
+
+def _redact_report(text: str, paths: list) -> str:
+    """A whole report text: free text is masked, but the paths in it are kept readable. Each
+    path is set aside as a placeholder while the rest is masked, then restored redacted."""
+    holes: dict = {}
+    for i, path in enumerate(sorted({p for p in paths if p}, key=len, reverse=True)):
+        if path in text:
+            token = f"PATHHOLE{i}X"
+            text = text.replace(path, token)
+            holes[token] = path
+    text = _redact(text)
+    for token, path in holes.items():
+        text = text.replace(token, _redact_path(path))
+    return text
+
+
+def _redact_tree(value, key: str | None = None, paths_only: bool = False):
+    """Every string in a report payload. Path fields and the data-file block get the GUID
+    rule only (they are not user text); other strings get the full redaction."""
+    if isinstance(value, str):
+        return _redact_path(value) if (paths_only or key in PATH_KEYS) else _redact(value)
+    if isinstance(value, dict):
+        return {k: _redact_tree(v, k, paths_only or k == "data") for k, v in value.items()}
+    if isinstance(value, list):
+        return [_redact_tree(v, key, paths_only) for v in value]
+    return value
+
+
+def _data_strings(value) -> list:
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [s for v in value.values() for s in _data_strings(v)]
+    if isinstance(value, list):
+        return [s for v in value for s in _data_strings(v)]
+    return []
+
+
+def _report_paths(result: AzureResult) -> list:
+    """Strings kept readable in the Markdown: paths and the data file's own metadata."""
+    paths = [result.root] + [str(i) for i in result.inputs]
+    paths += [d.file for d in result.deployments if d.file]
+    paths += [str(x.get("file", "")) for x in result.skipped + result.errors]
+    return paths + _data_strings(result.data)
 
 
 def render_azure_json(result: AzureResult) -> str:
@@ -2660,7 +2807,7 @@ def render_azure_json(result: AzureResult) -> str:
         "skipped": result.skipped,
         "errors": result.errors,
     }
-    return json.dumps(payload, indent=2, ensure_ascii=False) + "\n"
+    return json.dumps(_redact_tree(payload), indent=2, ensure_ascii=False) + "\n"
 
 
 def _where(d: Deployment) -> str:
@@ -2722,6 +2869,14 @@ def render_azure_markdown(result: AzureResult) -> str:
     lines.append("")
     if manual:
         lines += _table(DEPLOYMENT_HEADER, [_deployment_row(d) for d in manual])
+    else:
+        lines.append("None.")
+    lines.append("")
+    unknown_type = [d for d in result.deployments if d.type_unknown]
+    lines.append("## Deployment type unknown (check whether Provisioned)")
+    lines.append("")
+    if unknown_type:
+        lines += _table(DEPLOYMENT_HEADER, [_deployment_row(d) for d in unknown_type])
     else:
         lines.append("None.")
     lines.append("")
@@ -2814,7 +2969,7 @@ def render_azure_markdown(result: AzureResult) -> str:
                  "source map. YAML files are read as block YAML; anchors, aliases, tags, block scalars and "
                  "multi-line flow collections are kept as opaque text.")
     lines.append("")
-    return "\n".join(lines)
+    return _redact_report("\n".join(lines), _report_paths(result))
 
 
 def _write_reports(result: AzureResult, out_dir: Path) -> None:
@@ -2851,21 +3006,30 @@ def _run(parser_args, build) -> int:
         out_dir = Path(parser_args.out_dir).expanduser().resolve()
         result = build(data, today, out_dir)
         _write_reports(result, out_dir)
-    except ToolError as e:
-        print(f"error: {e}", file=sys.stderr)
+    except (ToolError, OSError) as e:
+        print(f"error: {_redact_path(str(e))}", file=sys.stderr)  # paths stay readable
         return 2
-    except OSError as e:
-        print(f"error: {e}", file=sys.stderr)
+    except Exception as e:  # any other failure: one line, no traceback
+        print(f"error: the scan stopped ({type(e).__name__}); no complete report was written",
+              file=sys.stderr)
         return 2
     gate = _gate_count(result, parser_args.fail_within)
     retiring = sum(1 for d in result.deployments if d.match in RETIRING_MATCHES and d.retirement_date)
     manual = sum(1 for d in result.deployments if d.needs_manual_migration)
+    unread = len(result.errors)
     print(f"{len(result.deployments)} deployment record(s) in {result.files_scanned} input(s); "
-          f"{retiring} retiring, {manual} need manual migration; {len(result.errors)} error(s). "
-          f"Reports: {out_dir}")
+          f"{retiring} retiring, {manual} need manual migration; {unread} error(s). "
+          f"Reports: {_redact_path(str(out_dir))}")
+    print(f"{unread} file(s) could not be read.")
     if parser_args.fail_within is not None:
         print(f"CI gate: {gate} deployment(s) due within {parser_args.fail_within} day(s) or already retired.")
-    return 1 if gate else 0
+    # A gated finding exits 1. Otherwise a file that was not read exits 2, so a CI gate does
+    # not pass on input that was never evaluated.
+    if gate:
+        return 1
+    if unread:
+        return 2
+    return 0
 
 
 def main_iac(argv: list[str] | None = None) -> int:

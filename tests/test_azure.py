@@ -295,7 +295,7 @@ resource dep 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
         write(self.tmp / "main.bicep", """
 resource ft 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
   name: 'ft'
-  properties: { model: { format: 'OpenAI', name: 'gpt-4o-2024-08-06.ft-abc123', version: '1' } }
+  properties: { model: { format: 'OpenAI', name: 'gpt-4o-2024-08-06.ft-abc123', version: '2024-08-06' } }
   sku: { name: 'Standard', capacity: 1 }
 }
 """)
@@ -1003,7 +1003,7 @@ class CliTests(TempDirCase):
         self.assertEqual(set(payload["summary"]), {
             "deployments", "retiring", "already_retired", "needs_manual_migration",
             "version_not_pinned", "unresolved", "not_listed", "loops", "loop_without_configs",
-            "earliest_retirement"})
+            "type_unknown_retiring", "earliest_retirement"})
         self.assertEqual(payload["summary"]["earliest_retirement"], "2027-01-14")
         self.assertEqual(payload["data"]["fetched"], "2026-12-16")
         dep = payload["deployments"][0]
@@ -1075,6 +1075,21 @@ resource x 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {
         res = run_iac(FIX / "azd-bicep")
         self.assertEqual(res.files_scanned, 1)
 
+
+
+class RedactionIdentifierTests(unittest.TestCase):
+    def test_long_letter_identifiers_are_not_masked(self):
+        text = "default used: parameter contentUnderstandingDeploymentName is empty or unset"
+        self.assertEqual(azure_scan._redact(text), text)
+
+    def test_long_tokens_with_digits_are_still_masked(self):
+        secret = "abcdEFGH1234ijklMNOP5678qrstUVWX9012"
+        self.assertNotIn(secret, azure_scan._redact(f"key {secret}"))
+
+    def test_sk_keys_and_guids_still_masked(self):
+        out = azure_scan._redact("sk-test-FAKEKEY1234567890abcdef 00000000-1111-2222-3333-444444444444")
+        self.assertNotIn("FAKEKEY1234567890", out)
+        self.assertNotIn("00000000-1111-2222-3333-444444444444", out)
 
 if __name__ == "__main__":
     unittest.main()
@@ -1280,9 +1295,15 @@ class JsonLineTests(unittest.TestCase):
         self.assertEqual(model[1], 4)
 
     def test_record_line_comes_from_the_json_scanner(self):
+        # an ARM template: the resource object starts on line 9 of arm-expressions/main.json
+        result = run_iac(FIX / "arm-expressions")
+        dep = named(result, "not-pinned", kind="resource")
+        self.assertEqual(dep.line, 9)
+
+    def test_plain_json_settings_file_gives_no_deployment_record(self):
+        # a plain JSON file is not a deployment source; the code scanner reports model IDs in it
         result = scan_fixture("json-lines")
-        dep = next(d for d in result.deployments if d.file == "settings.json")
-        self.assertEqual(dep.line, 3)
+        self.assertEqual([d for d in result.deployments if d.file == "settings.json"], [])
 
     def test_escaped_keys_and_strings_decode_like_json(self):
         text = '{"a\\"b": "x\\u00e9", "n": [1, 2.5, true, null]}'
@@ -1421,3 +1442,244 @@ class Round3Tests(unittest.TestCase):
         with_loop = azure_scan.render_azure_markdown(run_iac(FIX / "arm-copy"))
         self.assertIn("Deployment loops: the items they deploy are listed as config records when found.",
                       with_loop)
+
+
+class ReviewFindingsTests(TempDirCase):
+    """Adversarial review of azure_scan.py: exit codes, deep input, superscript digits,
+    fine-tuned matching, subscription ids in output, unknown deployment type, plain JSON,
+    inventory wrappers and numeric versions. Each test names its review case."""
+
+    # 1. exit codes: an unread file must not pass a CI gate
+
+    def _main(self, argv):
+        return cli(azure_scan.main_iac, argv + ["--data", str(DATA), "--today", "2026-12-16",
+                                                 "--out-dir", str(self.tmp / "out")])
+
+    def test_unterminated_string_gives_exit_2_and_says_how_many_files_were_not_read(self):
+        # review case unterminated_bicep_string: the file is not read, so the gate must not pass
+        write(self.tmp / "src" / "main.bicep", "var x = 'abc\n")
+        code, out, _ = self._main([str(self.tmp / "src")])
+        self.assertEqual(code, 2)
+        self.assertIn("1 file(s) could not be read.", out)
+
+    def test_unterminated_heredoc_gives_exit_2(self):
+        # review case unterminated_hcl_heredoc
+        write(self.tmp / "src" / "main.tf", "locals { x = <<EOT\nabc\n")
+        self.assertEqual(self._main([str(self.tmp / "src")])[0], 2)
+
+    def test_a_gated_finding_still_exits_1_even_with_an_unread_file(self):
+        write(self.tmp / "src" / "main.bicep", "var x = 'abc\n")
+        write(self.tmp / "src" / "ok.bicep", "resource d 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {\n"
+              "  name: 'c'\n  properties: { model: { format: 'OpenAI', name: 'gpt-4o', version: '2024-05-13' } }\n"
+              "  sku: { name: 'Standard', capacity: 1 }\n}\n")
+        self.assertEqual(self._main([str(self.tmp / "src")])[0], 1)
+
+    def test_clean_scan_exits_0(self):
+        write(self.tmp / "src" / "main.bicep", "param p string = 'x'\n")
+        self.assertEqual(self._main([str(self.tmp / "src")])[0], 0)
+
+    # 2. deep nesting: an error and a message, never a traceback
+
+    def test_deep_nesting_in_hcl_is_a_per_file_error(self):
+        # review case deep_hcl
+        write(self.tmp / "src" / "main.tf", "locals { x = " + "[" * 5000 + "1" + "]" * 5000 + " }\n")
+        code, out, err = self._main([str(self.tmp / "src")])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", out + err)
+
+    def test_deep_nesting_in_inventory_is_exit_2_with_one_line(self):
+        # review case inv_deep_nesting
+        path = self.tmp / "deep.json"
+        path.write_text("[" * 200000, encoding="utf-8")
+        code, out, err = cli(azure_scan.main_inventory, [str(path), "--data", str(DATA),
+                                                          "--today", "2026-12-16",
+                                                          "--out-dir", str(self.tmp / "out")])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertIn("nests too deeply", err)
+
+    def test_unexpected_failure_is_one_line_and_exit_2(self):
+        from unittest import mock
+        with mock.patch.object(azure_scan, "scan_iac", side_effect=RuntimeError("boom")):
+            code, out, err = self._main([str(self.tmp)])
+        self.assertEqual(code, 2)
+        self.assertNotIn("Traceback", err)
+        self.assertEqual(len(err.strip().splitlines()), 1)
+
+    # 3. superscript digits
+
+    def test_superscript_capacity_is_not_an_integer(self):
+        # review case inv_capacity_superscript: str.isdigit() accepts "²" and int() fails
+        self.assertIsNone(azure_scan._as_int("²"))
+        self.assertEqual(azure_scan._as_int("10"), 10)
+        path = self.tmp / "a.json"
+        path.write_text(json.dumps([{"id": "/subscriptions/x/resourceGroups/rg/providers/"
+                                     "Microsoft.CognitiveServices/accounts/a/deployments/chat",
+                                     "name": "chat", "sku": {"name": "Standard", "capacity": "²"},
+                                     "properties": {"model": {"format": "OpenAI", "name": "gpt-4o",
+                                                              "version": "2024-05-13"}}}]),
+                        encoding="utf-8")
+        res = azure_scan.parse_inventory([str(path)], data(), TODAY)
+        self.assertEqual(len(res.deployments), 1)
+        self.assertIsNone(res.deployments[0].sku_capacity)
+
+    # 4. fine-tuned rows: exact version only
+
+    def _ft(self, model_name, version):
+        lines = ["resource ft 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {",
+                 "  name: 'chat'",
+                 f"  properties: {{ model: {{ format: 'OpenAI', name: '{model_name}'"]
+        if version is not None:
+            lines[-1] += f", version: '{version}'"
+        lines[-1] += " } }"
+        lines += ["  sku: { name: 'Standard', capacity: 1 }", "}"]
+        write(self.tmp / "main.bicep", "\n".join(lines) + "\n")
+        return named(run_iac(self.tmp), "chat", kind="resource")
+
+    def test_fine_tuned_unknown_base_version_is_not_matched_to_another_version(self):
+        # review case ft_name_with_ft_version_unknown_base: 2024-11-20 is not in the schedule
+        dep = self._ft("gpt-4o.ft-abc", "2024-11-20")
+        self.assertEqual(dep.match, "not-listed")
+        self.assertEqual(dep.notes_resolution,
+                         ["fine-tuned model; this base version is not in Microsoft's fine-tuned schedule"])
+
+    def test_fine_tuned_wrong_version_is_not_matched_to_another_version(self):
+        # review case ft_name_with_ft_wrong_version
+        dep = self._ft("gpt-4o.ft-abc", "2099-01-01")
+        self.assertEqual(dep.match, "not-listed")
+        self.assertIn("this base version is not in Microsoft's fine-tuned schedule",
+                      dep.notes_resolution[0])
+
+    def test_fine_tuned_missing_version_lists_the_fine_tuned_candidates(self):
+        dep = self._ft("gpt-4o.ft-abc", None)
+        self.assertEqual(dep.match, "version-not-pinned")
+        self.assertEqual([c["version"] for c in dep.candidates], ["2024-08-06"])
+
+    def test_fine_tuned_exact_version_still_matches(self):
+        dep = self._ft("gpt-4o.ft-abc", "2024-08-06")
+        self.assertEqual(dep.match, "fine-tuned")
+
+    # 5. subscription ids and GUIDs never reach the reports
+
+    GUID = "00000000-1111-2222-3333-444444444444"
+
+    def test_no_guid_reaches_either_report(self):
+        # review cases leak_bicep_name_resourceid, leak_unresolved_expr, leak_hcl_error_token
+        src = self.tmp / "src"
+        write(src / "name.bicep",
+              "resource d 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {\n"
+              "  name: '/subscriptions/" + self.GUID + "/resourceGroups/rg/providers/Microsoft.CognitiveServices/accounts/a/deployments/chat'\n"
+              "  properties: { model: { format: 'OpenAI', name: 'gpt-4o', version: '2024-05-13' } }\n}\n")
+        write(src / "expr.bicep",
+              "param v string = '" + self.GUID + "'\n"
+              "resource e 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {\n  name: 'chat2'\n"
+              "  properties: { model: { format: 'OpenAI', name: 'gpt-4o', version: concat('/subscriptions/" + self.GUID + "', 'x') } }\n}\n")
+        write(src / "err.tf", "locals {\n  x = {\n    a = 1\n    \"/subscriptions/" + self.GUID + "/rg\"\n  }\n}\n")
+        out = self.tmp / "out"
+        code, stdout, stderr = cli(azure_scan.main_iac, [str(src), "--data", str(DATA),
+                                                          "--today", "2026-12-16", "--out-dir", str(out)])
+        for name in ("azure-report.json", "azure-report.md"):
+            text = (out / name).read_text(encoding="utf-8")
+            self.assertNotIn(self.GUID, text, name)
+        self.assertNotIn(self.GUID, stdout + stderr)
+        text = (out / "azure-report.json").read_text(encoding="utf-8")
+        self.assertIn("/subscriptions/<redacted>", text)
+
+    def test_redaction_rules(self):
+        self.assertEqual(azure_scan._redact("/subscriptions/abc-1/resourceGroups/x"),
+                         "/subscriptions/<redacted>/resourceGroups/x")
+        self.assertEqual(azure_scan._redact("id " + self.GUID + " end"), "id <guid> end")
+        self.assertEqual(azure_scan._redact("'/subscriptions/" + self.GUID + "'"), "'/subscriptions/<redacted>'")
+
+    # 6. unknown deployment type: flagged, not counted as manual migration
+
+    def _fixture_record(self, rel):
+        return named(run_iac(FIX / "sku-unknown" / rel), "c", kind="resource")
+
+    def test_unknown_sku_from_parameter_without_default_is_type_unknown(self):
+        # review case sku_from_param_no_default
+        dep = self._fixture_record("no-default")
+        self.assertIsNone(dep.sku_name)
+        self.assertEqual(dep.deployment_type, "unknown")
+        self.assertEqual(dep.match, "retiring")
+        self.assertTrue(dep.type_unknown)
+        self.assertFalse(dep.needs_manual_migration)
+
+    def test_unknown_sku_from_module_parameter_is_type_unknown(self):
+        # review case sku_from_module_param
+        dep = self._fixture_record("module")
+        self.assertTrue(dep.type_unknown)
+        self.assertFalse(dep.needs_manual_migration)
+
+    def test_interpolated_sku_with_an_unresolved_part_is_type_unknown(self):
+        # review case sku_concat_var, unresolved form
+        dep = self._fixture_record("interp-unresolved")
+        self.assertTrue(dep.type_unknown)
+        self.assertFalse(dep.needs_manual_migration)
+
+    def test_interpolated_sku_with_literal_parts_resolves(self):
+        # review case sku_concat_var: '${kind}Managed' with kind = 'Provisioned'
+        dep = self._fixture_record("interp-resolved")
+        self.assertEqual(dep.sku_name, "ProvisionedManaged")
+        self.assertEqual(dep.deployment_type, "provisioned")
+        self.assertFalse(dep.type_unknown)
+        self.assertTrue(dep.needs_manual_migration)
+
+    def test_summary_and_markdown_list_type_unknown_records(self):
+        res = run_iac(FIX / "sku-unknown" / "no-default")
+        self.assertEqual(azure_scan.summarise_azure(res)["type_unknown_retiring"], 1)
+        md = azure_scan.render_azure_markdown(res)
+        section = md.split("## Deployment type unknown (check whether Provisioned)", 1)[1].split("##", 1)[0]
+        self.assertIn("| c |", section)
+        self.assertIn("## Needs manual migration", md)
+        self.assertLess(md.index("## Needs manual migration"),
+                        md.index("## Deployment type unknown (check whether Provisioned)"))
+
+    # 7. plain JSON gives no deployment records
+
+    def test_plain_json_files_give_no_deployment_records(self):
+        # review cases fp_package_json, fp_settings_json, fp_tf_json_plain
+        res = run_iac(FIX / "plain-json")
+        self.assertEqual(res.deployments, [])
+        self.assertEqual(res.errors, [])
+
+    # 8. inventory: wrappers inside arrays
+
+    def test_value_wrapper_inside_an_array_of_pages_is_unwrapped(self):
+        # review case inv_nested_value_in_array
+        res = azure_scan.parse_inventory([str(FIX / "inventory-nested" / "az-pages.json")], data(), TODAY)
+        self.assertEqual([d.deployment_name for d in res.deployments], ["chat"])
+
+    # 11. numeric versions
+
+    def test_integral_float_version_renders_as_an_integer(self):
+        # review case arm_version_float: 1.0 is "1"; 2.5 stays as written
+        res = run_iac(FIX / "arm-float")
+        self.assertEqual(named(res, "whole", kind="resource").model_version, "1")
+        self.assertEqual(named(res, "frac", kind="resource").model_version, "2.5")
+
+    def test_version_text_helper(self):
+        self.assertEqual(azure_scan._version_text(1.0), "1")
+        self.assertEqual(azure_scan._version_text(2.5), "2.5")
+        self.assertEqual(azure_scan._version_text("2024-05-13"), "2024-05-13")
+        self.assertIsNone(azure_scan._version_text(None))
+
+
+class ReportPathTests(TempDirCase):
+    def test_long_file_names_stay_readable_and_guids_are_removed(self):
+        # secret masking must not hide a long file name; GUIDs in paths are still removed
+        guid = "00000000-1111-2222-3333-444444444444"
+        write(self.tmp / "src" / "examples" / "azureopenai-private-endpoints" / "main.bicep",
+              "resource d 'Microsoft.CognitiveServices/accounts/deployments@2024-10-01' = {\n"
+              "  name: 'chat'\n"
+              "  properties: { model: { format: 'OpenAI', name: 'text-embedding-ada-002', version: '2' } }\n"
+              "  sku: { name: 'Standard', capacity: 1 }\n}\n")
+        out = self.tmp / "out"
+        res = azure_scan.scan_iac(self.tmp / "src", data(), TODAY, out_dir=out)
+        azure_scan._write_reports(res, out)
+        md = (out / "azure-report.md").read_text(encoding="utf-8")
+        js = (out / "azure-report.json").read_text(encoding="utf-8")
+        for text in (md, js):
+            self.assertIn("examples/azureopenai-private-endpoints/main.bicep", text)
+        self.assertNotIn("****", md)  # the header's data-source URL stays readable too
+        self.assertNotIn(guid, md + js)

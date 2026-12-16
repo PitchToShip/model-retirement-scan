@@ -1,0 +1,1 @@
+[{"value": [{"id": "/subscriptions/00000000-1111-2222-3333-444444444444/resourceGroups/rg-app/providers/Microsoft.CognitiveServices/accounts/acct-1/deployments/chat", "name": "chat", "sku": {"name": "Standard", "capacity": 10}, "properties": {"model": {"format": "OpenAI", "name": "gpt-4o", "version": "2024-05-13"}}}]}]
