@@ -7,6 +7,7 @@
 - New `--partner-ids` flag (default off, so results are unchanged). It matches Amazon Bedrock spellings (`anthropic.<id>-v1:0`, with an optional region prefix or inside an ARN) and Vertex AI spellings (`<id>@<YYYYMMDD>`) of Anthropic IDs, back to the listed ID. Each such finding is marked "partner platform spelling: the partner sets its own retirement date" in both reports. A spelling of an ID that is not listed is not reported. With the flag, findings also carry a `note` field in `report.json`; without it, no row has that field.
 - The action step is written for the runner's `bash -e`: a finding (exit 1) still writes the `findings` and `report-path` outputs and the job summary. An input with a line break is refused. The check that keeps the action's own folder out of the scan compares folders by file identity, so a link or another letter case on a case-insensitive disk does not get past it.
 - With `--partner-ids`, text that looks like a partner spelling but names no listed Anthropic ID is read as a default run reads it, so the flag only adds findings (`gpt-4o@20240307` is still reported as `gpt-4o`).
+- New Azure Pipelines steps template (`azure-pipelines/model-retirement-scan.yml`) with parameters passed through env. Tested by running its script locally, not on Azure Pipelines.
 - README: the CI example is the short `uses:` form. The two-checkout form is kept as an alternative. Partner spellings and the action are documented.
 
 ## 1.2.0

@@ -2251,5 +2251,76 @@ class ActionTests(unittest.TestCase):
             self.assertFalse((Path(td) / "report.md").exists())
 
 
+
+class AzurePipelinesTemplateTests(unittest.TestCase):
+    TEMPLATE = ROOT / "azure-pipelines" / "model-retirement-scan.yml"
+
+    def _script(self) -> str:
+        text = self.TEMPLATE.read_text(encoding="utf-8")
+        start = text.index("  - bash: |\n") + len("  - bash: |\n")
+        end = text.index("    displayName:")
+        return "\n".join(line[6:] if line.startswith("      ") else line
+                         for line in text[start:end].splitlines())
+
+    def _run(self, path: str, fail_within: str = "", provider: str = "all"):
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        env = dict(os.environ, MRS_PATH=path, MRS_FAIL_WITHIN=fail_within,
+                   MRS_PROVIDER=provider, MRS_SCANNER_DIR=str(ROOT), MRS_OUT_DIR=out)
+        proc = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", self._script()],
+                              env=env, capture_output=True, text=True, timeout=60)
+        return proc, Path(out)
+
+    def _tree(self, line: str) -> str:
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, ignore_errors=True)
+        Path(d, "app.py").write_text(line + "\n", encoding="utf-8")
+        return d
+
+    def test_template_exists_and_parameters_only_in_env(self):
+        text = self.TEMPLATE.read_text(encoding="utf-8")
+        script = self._script()
+        self.assertNotIn("${{", script)
+        self.assertNotIn("$(", script)
+        for name in ("path", "failWithin", "provider", "scannerDir", "outDir"):
+            self.assertEqual(text.count("${{ parameters.%s }}" % name), 1, name)
+
+    def test_clean_tree_exits_zero_and_uploads_summary(self):
+        proc, out = self._run(self._tree('client.chat(model="some-current-model")'))
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertTrue((out / "report.md").exists())
+        self.assertIn("##vso[task.uploadsummary]", proc.stdout)
+
+    def test_retiring_id_exits_one_and_still_uploads_summary(self):
+        proc, out = self._run(self._tree('client.chat(model="gpt-4o-mini")'))
+        self.assertEqual(proc.returncode, 1, proc.stderr)
+        self.assertIn("##vso[task.uploadsummary]", proc.stdout)
+
+    def test_fail_within_and_provider_are_passed(self):
+        tree = self._tree('client.chat(model="gpt-4o-mini")')
+        proc, _ = self._run(tree, provider="anthropic")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        proc, _ = self._run(tree, fail_within="abc")
+        self.assertEqual(proc.returncode, 2)
+
+    def test_hostile_path_is_not_executed(self):
+        marker = Path(tempfile.gettempdir()) / "mrs_azure_pwned"
+        marker.unlink(missing_ok=True)
+        proc, _ = self._run('x; touch "%s"' % marker)
+        self.assertEqual(proc.returncode, 2)
+        self.assertFalse(marker.exists())
+
+    def test_missing_scanner_dir_exits_two(self):
+        out = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, out, ignore_errors=True)
+        env = dict(os.environ, MRS_PATH=out, MRS_FAIL_WITHIN="", MRS_PROVIDER="all",
+                   MRS_SCANNER_DIR=os.path.join(out, "nope"), MRS_OUT_DIR=out)
+        proc = subprocess.run(["bash", "-e", "-c", self._script()], env=env, capture_output=True, text=True)
+        self.assertEqual(proc.returncode, 2)
+
+    def test_readme_documents_the_template(self):
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn("azure-pipelines/model-retirement-scan.yml@mrs", readme)
+
 if __name__ == "__main__":
     unittest.main()

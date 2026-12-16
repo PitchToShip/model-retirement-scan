@@ -122,6 +122,28 @@ jobs:
           path: scan-report/
 ```
 
+### Azure Pipelines
+
+A steps template is in `azure-pipelines/model-retirement-scan.yml`. Check out your code and this repository side by side and call the template:
+
+```yaml
+resources:
+  repositories:
+    - repository: mrs
+      type: github
+      name: PitchToShip/model-retirement-scan
+      endpoint: my-github-connection   # your GitHub service connection
+steps:
+  - checkout: self
+  - checkout: mrs
+  - template: azure-pipelines/model-retirement-scan.yml@mrs
+    parameters:
+      path: $(Build.SourcesDirectory)/my-repo
+      failWithin: "60"
+```
+
+Parameters: `path` (required), `failWithin` (empty fails on any finding), `provider` (`all`, `openai`, `anthropic`, `google`), `scannerDir` and `outDir`. The step exits 1 on findings, 2 on errors, and attaches the Markdown report to the run summary. The template has been tested by running its script locally, not on Azure Pipelines itself.
+
 ## What it scans
 
 - Source and config files, including `.py`, `.js`, `.ts`, `.go`, `.rb`, `.java`, `.rs`, `.cs`, `.php`, `.kt`, `.swift`, `.sh`, `.yaml`, `.yml`, `.toml`, `.ini`, `.cfg`, `.conf`, `.json`, `.md`, `.mdx`, `.txt`, `.html`, `.sql`, `.vue`, `.svelte`, `.xml`, `.properties`, `.gradle`, `.tf`, and Jupyter notebooks (`.ipynb`).

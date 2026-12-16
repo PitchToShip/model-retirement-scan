@@ -1,0 +1,66 @@
+# Azure Pipelines steps template for the model retirement scanner.
+#
+# Use it from another pipeline:
+#
+#   resources:
+#     repositories:
+#       - repository: mrs
+#         type: github
+#         name: PitchToShip/model-retirement-scan
+#         endpoint: <your GitHub service connection>
+#   steps:
+#     - checkout: self
+#     - checkout: mrs
+#     - template: azure-pipelines/model-retirement-scan.yml@mrs
+#       parameters:
+#         path: $(Build.SourcesDirectory)/<your repo folder>
+#         failWithin: "60"
+#
+# With two checkouts, Azure Pipelines puts each repository in its own folder
+# under $(Build.SourcesDirectory), so the scanner is never inside the folder
+# it scans. Parameters reach the script only through env.
+parameters:
+  - name: path
+    type: string
+  - name: failWithin
+    type: string
+    default: ""
+  - name: provider
+    type: string
+    default: all
+    values: [all, openai, anthropic, google]
+  - name: scannerDir
+    type: string
+    default: $(Build.SourcesDirectory)/model-retirement-scan
+  - name: outDir
+    type: string
+    default: $(Build.ArtifactStagingDirectory)/model-retirement-report
+
+steps:
+  - bash: |
+      set -u
+      if [ ! -f "$MRS_SCANNER_DIR/scan.py" ]; then
+        echo "scan.py not found in $MRS_SCANNER_DIR" >&2
+        exit 2
+      fi
+      if [ ! -d "$MRS_PATH" ]; then
+        echo "path is not a directory" >&2
+        exit 2
+      fi
+      set -- "$MRS_PATH" "--provider=$MRS_PROVIDER" "--out-dir=$MRS_OUT_DIR"
+      if [ -n "$MRS_FAIL_WITHIN" ]; then
+        set -- "$@" "--fail-within=$MRS_FAIL_WITHIN"
+      fi
+      RC=0
+      python3 "$MRS_SCANNER_DIR/scan.py" "$@" || RC=$?
+      if [ -f "$MRS_OUT_DIR/report.md" ]; then
+        echo "##vso[task.uploadsummary]$MRS_OUT_DIR/report.md"
+      fi
+      exit "$RC"
+    displayName: Model retirement scan
+    env:
+      MRS_PATH: ${{ parameters.path }}
+      MRS_FAIL_WITHIN: ${{ parameters.failWithin }}
+      MRS_PROVIDER: ${{ parameters.provider }}
+      MRS_SCANNER_DIR: ${{ parameters.scannerDir }}
+      MRS_OUT_DIR: ${{ parameters.outDir }}
