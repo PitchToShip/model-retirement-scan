@@ -624,4 +624,4 @@ There are two fixed prices, in US dollars, per repository:
 - **Audit, $300.** We run the scan and send a written list of every call to a retiring model, its cut-off date and a suggested replacement.
 - **Migration, $500.** The audit, plus the change itself: each call moved to the replacement model on a branch, your own tests run before and after, and the short report.
 
-Write to hello@pitchtoship.com with the repository size and your deadline to start. If a repository is too large for these prices, we will say so before you pay anything.
+You can [pay by card](https://pages.razorpay.com/model-retirement-help), or write to hello@pitchtoship.com first with the repository size and your deadline. If you are not sure your repository fits these prices, write first.
