@@ -128,7 +128,8 @@ class InputTests(HandoverCase):
         headings = [line for line in md.splitlines() if line.startswith("## ")]
         self.assertEqual(headings, [
             "## Inputs", "## Summary", "## What retires when", "## Manual migration needed",
-            "## Behaviour change (regression runs)", "## What is left", "## Sources and limits"])
+            "## Behaviour change (regression runs)", "## Parameters the new model rejects or changes",
+            "## What is left", "## Sources and limits"])
 
     def test_no_inputs_is_error(self):
         code, _, stderr = run_handover(["--today", TODAY])

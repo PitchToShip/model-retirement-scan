@@ -31,6 +31,7 @@ from fractions import Fraction
 from pathlib import Path
 from typing import Callable
 
+import paramcheck
 import scan
 
 ToolError = scan.ToolError
@@ -52,7 +53,7 @@ DEFAULT_KEY_ENV = {
 PROVIDER_OPTIONS = {
     "openai": frozenset({"base_url", "key_env"}),
     "azure": frozenset({"endpoint", "api_version", "key_env"}),
-    "anthropic": frozenset({"base_url", "key_env"}),
+    "anthropic": frozenset({"base_url", "key_env", "anthropic_version"}),
     "gemini": frozenset({"base_url", "key_env"}),
 }
 RETRY_STATUSES = (429, 500, 502, 503, 504)
@@ -304,6 +305,8 @@ def parse_spec(text: str) -> ModelSpec:
                 raise ToolError(f"unknown option {_show(name)} for {provider}; allowed: {allowed}")
             if not value:
                 raise ToolError(f"option {name} for {provider} has an empty value")
+            if name == "anthropic_version" and not re.match(r"^\d{4}-\d{2}-\d{2}$", value):
+                raise ToolError("anthropic_version must be a date like 2023-06-01")
             if name in options:
                 raise ToolError(f"option {name} given twice")
             options[name] = value
@@ -365,12 +368,14 @@ class LiveAdapter:
     before any request is made."""
 
     def __init__(self, spec: ModelSpec, env, transport=None, sleep=None, retries: int = 2,
-                 timeout: float = 60.0):
+                 timeout: float = 60.0, drop_rejected_params: bool = False):
         self.provider = spec.provider
+        self.drop_rejected_params = drop_rejected_params
         self.model = spec.model
         opts = spec.options
         self.key_env, self._key = _resolve_key(spec.provider, opts, env)
         self.api_version = None
+        self.anthropic_version = None
         if spec.provider == "azure":
             endpoint = opts.get("endpoint") or env.get("AZURE_OPENAI_ENDPOINT") or ""
             if not endpoint:
@@ -384,6 +389,10 @@ class LiveAdapter:
                        "gemini": DEFAULT_GEMINI_BASE}[spec.provider]
             self.base = _https_base(opts.get("base_url", default), "base_url")
             redacted_opts = {"base_url": _host(self.base)} if "base_url" in opts else {}
+            if spec.provider == "anthropic":
+                self.anthropic_version = opts.get("anthropic_version", DEFAULT_ANTHROPIC_VERSION)
+                if "anthropic_version" in opts:
+                    redacted_opts["anthropic_version"] = self.anthropic_version
         self.redacted = _redacted(spec.provider, spec.model, redacted_opts)
         self._transport = transport
         self._sleep = sleep
@@ -396,6 +405,9 @@ class LiveAdapter:
     def _build(self, prompt: "Prompt") -> tuple[str, dict, dict]:
         system = _system_text(prompt.messages)
         params = dict(prompt.params)
+        if self.drop_rejected_params:
+            params, _ = paramcheck.strip_rejected(params, self.provider, self.model,
+                                                  self.anthropic_version)
         max_tokens = params.pop("max_tokens", None)
         temperature = params.pop("temperature", None)
         quoted_model = urllib.parse.quote(self.model, safe="")
@@ -429,7 +441,7 @@ class LiveAdapter:
             url = f"{self.base}/v1/messages"
             headers = {
                 "x-api-key": self._key,
-                "anthropic-version": DEFAULT_ANTHROPIC_VERSION,
+                "anthropic-version": self.anthropic_version,
                 "content-type": "application/json",
             }
         else:
@@ -653,12 +665,22 @@ class ReplayAdapter:
 
 
 def make_adapter(spec_text: str, *, env=None, transport=None, sleep=None, retries: int = 2,
-                 timeout: float = 60.0):
+                 timeout: float = 60.0, drop_rejected_params: bool = False):
     spec = parse_spec(spec_text)
     if spec.provider == "replay":
         return ReplayAdapter(spec.model)
     return LiveAdapter(spec, os.environ if env is None else env, transport=transport,
-                       sleep=sleep, retries=retries, timeout=timeout)
+                       sleep=sleep, retries=retries, timeout=timeout,
+                       drop_rejected_params=drop_rejected_params)
+
+
+def param_section(ps: "PromptSet", spec_text: str, drop: bool) -> dict:
+    """Parameter-compatibility findings for the model in spec_text (none for replay:)."""
+    spec = parse_spec(spec_text)
+    if spec.provider == "replay":
+        return paramcheck.build_section(ps.prompts, None, None, None, False)
+    return paramcheck.build_section(ps.prompts, spec.provider, spec.model,
+                                    paramcheck.spec_api_version(spec), drop)
 
 
 # ---------------------------------------------------------------- prompts
@@ -1420,8 +1442,11 @@ def _judge_counts(entries: list[dict]) -> dict | None:
 
 
 def build_report(ps: PromptSet, old, new, judge, settings: Settings, old_res, new_res,
-                 judge_res: dict, prices: dict | None, notes: list[str]) -> dict:
+                 judge_res: dict, prices: dict | None, notes: list[str],
+                 parameters: dict | None = None) -> dict:
     """Evaluate every prompt and assemble regression.json as a dict."""
+    if parameters is None:
+        parameters = paramcheck.build_section(ps.prompts, None, None, None, False)
     entries = []
     for i, prompt in enumerate(ps.prompts):
         jc = judge_res.get(i)
@@ -1444,7 +1469,9 @@ def build_report(ps: PromptSet, old, new, judge, settings: Settings, old_res, ne
         "errors_new": sum(1 for r in new_res if r.error is not None),
         "pass_rate": pass_rate,
         "threshold": settings.threshold,
-        "result": "PASS" if pass_rate >= settings.threshold else "FAIL",
+        "result": ("PASS" if pass_rate >= settings.threshold and not parameters["blocking"]
+                   else "FAIL"),
+        "param_blocking": parameters["blocking"],
         "regressions": sum(1 for e in entries if e["regression"]),
         "same_as_old": sum(1 for o, nw in zip(old_res, new_res)
                            if o.error is None and nw.error is None and _ws(o.output) == _ws(nw.output)),
@@ -1481,6 +1508,7 @@ def build_report(ps: PromptSet, old, new, judge, settings: Settings, old_res, ne
             "require_same_as_old": settings.require_same_as_old,
         },
         "summary": summary,
+        "parameters": parameters,
         "results": entries,
         "notes": notes,
     }
@@ -1583,6 +1611,37 @@ def _failed_checks(entry: dict) -> list[str]:
     return out
 
 
+def render_param_section(p: dict) -> list[str]:
+    out = [f"## {paramcheck.SECTION_TITLE}\n"]
+    if not p["applies"]:
+        out.append("Not checked: the new side is a replay of a capture file.\n")
+        return out
+    api = f", Anthropic API version {p['api_version']}" if p["api_version"] else ""
+    head = f"Checked `{_cell_id(p['model'])}`{api} against the parameter rules dated {p['rules_checked']}."
+    if not p["findings"]:
+        out.append(head + " No findings.\n")
+        return out
+    out.append(head)
+    out.append(f"{p['errors']} rejected (error), {p['warnings']} to check (warning); "
+               f"{len(p['dropped'])} dropped for the new model; {p['blocking']} blocking.")
+    if p["blocking"]:
+        out.append("Blocking findings make the run FAIL. Remove the parameter from the prompt set, "
+                   "or run with `--drop-rejected-params` to leave it out of the calls to the new model.")
+    if p["dropped"]:
+        out.append("Dropped parameters were not sent to the new model, so its answers were made "
+                   "without them and can differ from what the old setting would have given.")
+    out.append("")
+    out.append("| Prompt | Parameter | Severity | Rule | Dropped | Source |")
+    out.append("|---|---|---|---|---|---|")
+    for f in p["findings"]:
+        src = f["source"] + (" (verify)" if f.get("source_status") == "verify" else "")
+        out.append(f"| `{_cell_id(f['prompt_id'])}` | {scan._cell(_one_line(f['param']))} | {f['severity']} | "
+                   f"{scan._cell(_one_line(f['rule']))} | {'yes' if f['dropped'] else 'no'} | "
+                   f"{scan._cell(_one_line(src))} |")
+    out.append("")
+    return out
+
+
 def render_markdown(payload: dict, entries: list[dict]) -> str:
     s = payload["summary"]
     out = ["# Regression report\n"]
@@ -1611,6 +1670,7 @@ def render_markdown(payload: dict, entries: list[dict]) -> str:
     out.append(f"Prompts without per-prompt checks, left out of the paired test: {pr['excluded_no_checks']}.")
     out.append("With few prompts, a high p-value means the difference may be noise; "
                "it does not prove the models are the same.\n")
+    out.extend(render_param_section(payload["parameters"]))
     lat, tok, cost = s["latency_ms"], s["tokens"], s["cost"]
     out.append("## Latency, tokens and cost\n")
     out.append("| Measure | Old | New |")
@@ -1725,14 +1785,18 @@ def _capture_records(ps: PromptSet, adapter, results: list[CallResult]) -> list[
     return records
 
 
-def _capture_header(ps: PromptSet, adapter) -> dict:
-    return {
+def _capture_header(ps: PromptSet, adapter, parameters: dict | None = None) -> dict:
+    header = {
         "capture_version": CAPTURE_VERSION,
         "tool_version": TOOL_VERSION,
         "model_spec": adapter.redacted,
         "prompts_file": ps.name,
         "created_at": _now(),
     }
+    if parameters is not None and parameters["findings"]:
+        header["param_findings"] = len(parameters["findings"])
+        header["dropped_params"] = parameters["dropped"]
+    return header
 
 
 def _check_run_opts(concurrency: int, timeout: float, retries: int) -> None:
@@ -1780,6 +1844,9 @@ def main_capture(argv: list[str] | None = None) -> int:
     parser.add_argument("--concurrency", type=int, default=1, help="parallel calls (1 to 16, default 1)")
     parser.add_argument("--timeout", type=float, default=60.0, help="seconds per request (default 60)")
     parser.add_argument("--retries", type=int, default=2, help="extra attempts on 429/5xx/network errors")
+    parser.add_argument("--drop-rejected-params", action="store_true",
+                        help="leave out request parameters this model is known to reject "
+                             "(recorded in the capture header); default is to report them as blocking")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -1789,11 +1856,15 @@ def main_capture(argv: list[str] | None = None) -> int:
         if args.model.strip().lower().startswith("replay:"):
             raise ToolError("capture needs a live model spec, not replay:")
         ps = load_prompts(args.prompts)
-        adapter = make_adapter(args.model, retries=args.retries, timeout=args.timeout)
+        adapter = make_adapter(args.model, retries=args.retries, timeout=args.timeout,
+                               drop_rejected_params=args.drop_rejected_params)
+        parameters = param_section(ps, args.model, args.drop_rejected_params)
+        for line in paramcheck.format_findings(parameters["findings"]):
+            print(line, file=sys.stderr)
         out = Path(args.out).expanduser()
         _check_writable(out, args.force)
         results = _run(adapter, ps.prompts, args.concurrency)
-        header = _capture_header(ps, adapter)
+        header = _capture_header(ps, adapter, parameters)
         _write_capture(out, header, _capture_records(ps, adapter, results), args.force)
     except (ToolError, OSError) as e:
         _fail_text(e)
@@ -1803,7 +1874,10 @@ def main_capture(argv: list[str] | None = None) -> int:
         return 2
     failed = sum(1 for r in results if r.error is not None)
     print(f"captured {len(results)} prompt(s) from {adapter.redacted} into {out}; {failed} failed")
-    return 1 if failed else 0
+    if parameters["blocking"]:
+        print(f"{parameters['blocking']} parameter(s) this model rejects were sent; "
+              "use --drop-rejected-params or change the prompt set", file=sys.stderr)
+    return 1 if failed or parameters["blocking"] else 0
 
 
 def main_compare(argv: list[str] | None = None) -> int:
@@ -1826,6 +1900,9 @@ def main_compare(argv: list[str] | None = None) -> int:
     parser.add_argument("--retries", type=int, default=2, help="extra attempts on 429/5xx/network errors")
     parser.add_argument("--save-old", default=None, help="write the old side's answers to this capture file")
     parser.add_argument("--save-new", default=None, help="write the new side's answers to this capture file")
+    parser.add_argument("--drop-rejected-params", action="store_true",
+                        help="leave out request parameters the new model is known to reject "
+                             "(recorded in the report); default is to report them as a blocking FAIL")
     try:
         args = parser.parse_args(argv)
     except SystemExit as e:
@@ -1840,7 +1917,11 @@ def main_compare(argv: list[str] | None = None) -> int:
         ps = load_prompts(args.prompts)
         prices = load_prices(args.prices) if args.prices else None
         old = make_adapter(args.old, retries=args.retries, timeout=args.timeout)
-        new = make_adapter(args.new, retries=args.retries, timeout=args.timeout)
+        new = make_adapter(args.new, retries=args.retries, timeout=args.timeout,
+                           drop_rejected_params=args.drop_rejected_params)
+        parameters = param_section(ps, args.new, args.drop_rejected_params)
+        for line in paramcheck.format_findings(parameters["findings"]):
+            print(line, file=sys.stderr)
         judge = make_adapter(args.judge, retries=args.retries, timeout=args.timeout) if args.judge else None
         out_dir = Path(args.out_dir).expanduser()
         save_old = Path(args.save_old).expanduser() if args.save_old else None
@@ -1875,9 +1956,15 @@ def main_compare(argv: list[str] | None = None) -> int:
             for label, adapter in (("old", old), ("new", new)):
                 if _price_for(prices, adapter.redacted, adapter.provider, adapter.model) is None:
                     notes.append(f"no price for {adapter.redacted} ({label}); cost is null")
+        if parameters["dropped"]:
+            notes.append(f"{len(parameters['dropped'])} request parameter(s) were dropped for the new "
+                         "model (--drop-rejected-params); its answers were made without them")
+        if parameters["blocking"]:
+            notes.append(f"{parameters['blocking']} request parameter(s) the new model rejects were "
+                         "sent; the run is FAIL until they are removed or dropped")
         notes.extend(LIMIT_NOTES)
         payload = build_report(ps, old, new, judge, settings, old_res, new_res, judge_res,
-                               prices, notes)
+                               prices, notes, parameters)
         entries = payload["results"]
         out_dir.mkdir(parents=True, exist_ok=True)
         (out_dir / "regression.json").write_text(
@@ -1886,7 +1973,7 @@ def main_compare(argv: list[str] | None = None) -> int:
         if save_old:
             _write_capture(save_old, _capture_header(ps, old), _capture_records(ps, old, old_res), False)
         if save_new:
-            _write_capture(save_new, _capture_header(ps, new), _capture_records(ps, new, new_res), False)
+            _write_capture(save_new, _capture_header(ps, new, parameters), _capture_records(ps, new, new_res), False)
     except (ToolError, OSError) as e:
         _fail_text(e)
         return 2

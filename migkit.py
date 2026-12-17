@@ -25,6 +25,7 @@ COMMANDS = {
     "azure-inventory": ("azure_scan", "main_inventory"),
     "capture": ("regress", "main_capture"),
     "compare": ("regress", "main_compare"),
+    "params": ("paramcheck", "main"),
     "report": ("handover", "main"),
 }
 
@@ -36,6 +37,9 @@ commands:
   azure-inventory FILE...     read `az cognitiveservices account deployment list` output
   capture --prompts F --model SPEC --out F
                               record model outputs for a prompt set
+  params --prompts F --model SPEC
+                              check the prompt set's request parameters against a model's known
+                              rejections (exit 1 on findings)
   compare --prompts F --old SPEC --new SPEC
                               compare two model specs (or replay captures) on a prompt set
   report --scan F [--azure F] [--regression F]

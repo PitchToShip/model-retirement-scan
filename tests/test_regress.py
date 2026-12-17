@@ -1323,7 +1323,8 @@ class CompareTests(Base):
         self.assertEqual(payload["kind"], "regression")
         self.assertEqual(payload["tool_version"], scan.TOOL_VERSION)
         self.assertEqual(set(payload), {"tool_version", "kind", "created_at", "prompts_file", "prompts_sha256",
-                                        "old", "new", "judge", "settings", "summary", "results", "notes"})
+                                        "old", "new", "judge", "settings", "summary", "parameters", "results",
+                                        "notes"})
         self.assertEqual(payload["old"], {"spec": "openai:gpt-4.1", "provider": "openai", "model": "gpt-4.1"})
         self.assertEqual(payload["prompts_sha256"], hashlib.sha256(self.prompts.read_bytes()).hexdigest())
         self.assertEqual(set(payload["results"][0]), {"id", "outcome", "regression", "old", "new", "checks",

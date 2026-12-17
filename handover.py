@@ -366,6 +366,34 @@ def _metric_pair(summary: dict, key: str, names: tuple[str, ...]) -> dict:
     return out
 
 
+def _parameters(block: object) -> dict | None:
+    """The parameter-check block of a regression.json, or None when the file has none."""
+    if not isinstance(block, dict) or not isinstance(block.get("findings"), list):
+        return None
+    findings = []
+    for f in block["findings"]:
+        if not isinstance(f, dict):
+            continue
+        findings.append({
+            "prompt_id": str(f.get("prompt_id")), "param": str(f.get("param")),
+            "severity": str(f.get("severity")), "rule": str(f.get("rule")),
+            "source": str(f.get("source")), "source_status": str(f.get("source_status") or ""),
+            "dropped": f.get("dropped") is True,
+        })
+    return {
+        "applies": block.get("applies") is True,
+        "model": block.get("model"),
+        "api_version": block.get("api_version"),
+        "rules_checked": block.get("rules_checked"),
+        "drop_rejected": block.get("drop_rejected") is True,
+        "findings": findings,
+        "errors": sum(1 for f in findings if f["severity"] == "error"),
+        "warnings": sum(1 for f in findings if f["severity"] == "warning"),
+        "dropped": sum(1 for f in findings if f["dropped"]),
+        "blocking": sum(1 for f in findings if f["severity"] == "error" and not f["dropped"]),
+    }
+
+
 def _regression_run(loaded: Loaded) -> dict:
     doc = loaded.doc
     summary = doc["summary"]
@@ -376,9 +404,11 @@ def _regression_run(loaded: Loaded) -> dict:
     pass_rate = _num(summary.get("pass_rate"))
     threshold = _num(summary.get("threshold"))
     result = summary["result"]
+    parameters = _parameters(doc.get("parameters"))
     mismatch = False
     if pass_rate is not None and threshold is not None:
-        mismatch = ("PASS" if pass_rate >= threshold else "FAIL") != result
+        blocking = bool(parameters and parameters["blocking"])
+        mismatch = ("PASS" if pass_rate >= threshold and not blocking else "FAIL") != result
 
     regressions = []
     for r in doc["results"]:
@@ -424,6 +454,7 @@ def _regression_run(loaded: Loaded) -> dict:
         "tokens": tokens,
         "cost": cost,
         "judge": judge,
+        "parameters": parameters,
     }
 
 
@@ -447,6 +478,19 @@ def _open_items(rows: list[Row], scans: list[Loaded], azures: list[Loaded],
             add("regression-fail",
                 f"regression run {run['label']} FAILED: pass rate {_pct(run['pass_rate'])} "
                 f"vs threshold {_pct(run['threshold'])}; {len(run['regressions'])} regression(s)")
+        params = run.get("parameters")
+        if params and params["blocking"]:
+            add("parameters-rejected",
+                f"regression run {run['label']}: the new model rejects {params['blocking']} "
+                "parameter finding(s) in the prompt set; remove them or re-run with --drop-rejected-params")
+        if params and params["warnings"]:
+            add("parameters-warning",
+                f"regression run {run['label']}: {params['warnings']} parameter finding(s) need a check "
+                "(see the parameters section)")
+        if params and params["dropped"]:
+            add("parameters-dropped",
+                f"regression run {run['label']}: {params['dropped']} rejected parameter(s) were dropped "
+                "for the new model, so its answers were made without them")
         if run["errors_new"]:
             add("regression-errors",
                 f"regression run {run['label']}: {int(run['errors_new'])} error(s) on the new model")
@@ -620,6 +664,31 @@ def _table(headers: list[str], rows: list[list[str]]) -> list[str]:
     return lines
 
 
+PARAM_TITLE = "Parameters the new model rejects or changes"
+
+
+def _param_lines(params: dict | None) -> list[str]:
+    if params is None:
+        return ["Not recorded: this regression file has no parameter check "
+                "(it was made before the check existed). Run `migkit.py params` on the prompt set."]
+    if not params["applies"]:
+        return ["Not checked: the new side was a replay of a capture file."]
+    api = f", Anthropic API version {md(params['api_version'])}" if params["api_version"] else ""
+    head = (f"Checked `{md(params['model'])}`{api} against the parameter rules dated "
+            f"{md(params['rules_checked'])}.")
+    if not params["findings"]:
+        return [head + " No findings."]
+    lines = [head,
+             f"- Rejected (error): {params['errors']}; to check (warning): {params['warnings']}; "
+             f"dropped for the new model: {params['dropped']}; blocking: {params['blocking']}"]
+    rows = []
+    for f in params["findings"]:
+        src = f["source"] + (" (verify)" if f["source_status"] == "verify" else "")
+        rows.append([f"`{md(f['prompt_id'])}`", md(f["param"]), f["severity"], md(f["rule"]),
+                     "yes" if f["dropped"] else "no", md(src)])
+    return lines + [""] + _table(["Prompt", "Parameter", "Severity", "Rule", "Dropped", "Source"], rows)
+
+
 def _run_lines(run: dict) -> list[str]:
     cost = run["cost"]
     if cost["old"] is None and cost["new"] is None:
@@ -723,6 +792,15 @@ def render_markdown(p: dict) -> str:
             out.append("")
         out += [f"### Run {i}: `{md(run['old'])}` -> `{md(run['new'])}`", ""]
         out += _run_lines(run)
+
+    out += ["", f"## {PARAM_TITLE}", ""]
+    if not p["regression_runs"]:
+        out.append("No regression runs were given.")
+    for i, run in enumerate(p["regression_runs"], 1):
+        if i > 1:
+            out.append("")
+        out += [f"### Run {i}: `{md(run['old'])}` -> `{md(run['new'])}`", ""]
+        out += _param_lines(run.get("parameters"))
 
     out += ["", "## What is left", ""]
     if not p["open_items"]:

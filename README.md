@@ -255,7 +255,7 @@ python3 -m unittest discover -s tests
 ```
 
 CI runs the suite on Python 3.10, 3.12 and 3.13. The suite also covers the migration kit
-(`azure_scan.py`, `regress.py`, `handover.py` and `migkit.py`), with offline tests only.
+(`azure_scan.py`, `regress.py`, `paramcheck.py`, `handover.py` and `migkit.py`), with offline tests only.
 
 The scanner tests cover matching and longest-match rules, partner-platform spellings with `--partner-ids`, the composite action (its inputs, its refusal to scan its own folder, and its exit codes), short legacy IDs, per-provider data and the `--provider` filter, case-insensitive matching, snapshot IDs that share a prefix (such as a dated ID and its alias), the file types scanned, the Not scanned accounting, skip rules, `.env` handling, secret masking, date arithmetic (including already-retired IDs), `--fail-within` gate behaviour, data validation, CLI exit codes, report output, repository hygiene (license, ignore rules, no personal paths), a planted-ID repo built in a temporary folder, long single-line files, UTF-16 files, and the CI example above.
 
@@ -278,8 +278,9 @@ supports the same Python versions as `scan.py`. Every command has `--help`.
 python3 migkit.py --version
 python3 migkit.py azure-iac PATH [--data FILE] [--today YYYY-MM-DD] [--out-dir DIR] [--fail-within DAYS]
 python3 migkit.py azure-inventory FILE... [--account NAME] [--out-dir DIR] [--fail-within DAYS]
-python3 migkit.py capture --prompts FILE --model SPEC --out FILE
-python3 migkit.py compare --prompts FILE --old SPEC --new SPEC [--out-dir DIR] [--threshold N]
+python3 migkit.py capture --prompts FILE --model SPEC --out FILE [--drop-rejected-params]
+python3 migkit.py params --prompts FILE --model SPEC [--json]
+python3 migkit.py compare --prompts FILE --old SPEC --new SPEC [--out-dir DIR] [--threshold N] [--drop-rejected-params]
 python3 migkit.py report --scan FILE [--azure FILE] [--regression FILE] [--out-dir DIR]
 ```
 
@@ -473,7 +474,7 @@ Model specs have the form `provider:model?option=value&option=value`:
 |---|---|---|
 | `openai:MODEL` | `OPENAI_API_KEY` | `base_url`, `key_env` |
 | `azure:DEPLOYMENT` | `AZURE_OPENAI_API_KEY` | `endpoint` (or `AZURE_OPENAI_ENDPOINT`), `api_version` (default `2024-10-21`), `key_env` |
-| `anthropic:MODEL` | `ANTHROPIC_API_KEY` | `base_url`, `key_env` |
+| `anthropic:MODEL` | `ANTHROPIC_API_KEY` | `base_url`, `key_env`, `anthropic_version` (default `2023-06-01`) |
 | `gemini:MODEL` | `GEMINI_API_KEY`, or `GOOGLE_API_KEY` if that is not set | `base_url`, `key_env` |
 | `replay:FILE` | none | none. Reads a capture file. |
 
@@ -519,6 +520,53 @@ Safety:
 - Reports show model outputs as the models returned them. The secret masking used for
   `scan.py` is not applied to them.
 
+### Parameter compatibility (`params`)
+
+Newer models reject some request parameters. `params` checks the `params` of every prompt in
+the prompt file against the rules for one model spec, before any call is made:
+
+```sh
+python3 migkit.py params --prompts prompts.jsonl --model anthropic:<new-model>
+```
+
+The rules are data, in `data/param_rules.json`: provider, a model-name pattern, the parameters
+affected, a severity, a source URL and a `checked` date (all `2026-12-17`). An `error` is a
+parameter the model rejects. A `warning` is one that needs attention. The rules cover:
+
+- Anthropic API version `2026-10-21` and later: `temperature`, `top_p` and `top_k` return
+  HTTP 400 on every model.
+- Claude Opus 4.7 and later, Sonnet 5 and later, and Fable 5 and later: the same three
+  parameters, and `thinking` with `type: enabled` and `budget_tokens`, are rejected (HTTP 400).
+- OpenAI `gpt-6-luna` (warning only): Chat Completions function calling needs
+  `reasoning_effort` `"none"`. The tool warns when `tools` or `functions` is set without it.
+
+A model with no matching rule, or an unknown provider, gives no finding. That means "no known
+rule", not "accepted". The source URLs are the vendors' base documentation pages and are marked
+`verify`: confirm the exact page before you quote a rule to anyone.
+
+`params` exits `0` with no findings, `1` with any finding (errors and warnings) and `2` on bad
+input (missing file, bad spec, a `replay:` spec). It makes no network call.
+
+`capture` and `compare` run the same check on the model they call (for `compare`, the new
+side; a `replay:` side is not checked) and print the findings to stderr. `compare` writes them
+to the `parameters` block of `regression.json` and to a "Parameters the new model rejects or
+changes" section of `regression.md`, and `report` repeats that section and adds open items.
+By default the rejected parameters are still sent, and a rejected (error) finding makes the
+`compare` result FAIL whatever the pass rate, and `capture` exit `1`. Warnings are reported and
+do not change the result.
+
+`--drop-rejected-params` (on `capture` and `compare`) leaves rejected parameters out of the
+calls to that model instead. Every drop is recorded: in `regression.json` (`parameters.dropped`),
+the report notes and the hand-over report, and in the capture header (`dropped_params`). Answers
+made without a parameter such as `temperature` can differ from the old model's, so read them
+with that in mind. The old side is never changed.
+
+The Anthropic API version is the `anthropic_version` option of the spec, for example
+`anthropic:claude-sonnet-4-5?anthropic_version=2026-10-21`. The default, `2023-06-01`, is the
+version this kit has always sent. Review that default before you move to a newer model:
+newer versions change what is accepted (version `2026-10-21` rejects sampling parameters). The version in
+use is shown in the parameters section.
+
 ### Hand-over report (`report`)
 
 `report` combines the JSON written by the other commands into `handover.md` and
@@ -544,6 +592,9 @@ The report has these sections, in order:
 5. Behaviour change (regression runs): one part per run, with the old and new specs, the prompt
    file hash, the result, the pass rate against the threshold, regressions, latency, tokens,
    cost, and judge counts.
+   Then a section, "Parameters the new model rejects or changes", with each run's parameter
+   findings (parameter, severity, rule, source, whether it was dropped). A regression file
+   made before the check existed is marked "Not recorded".
 6. What is left: open items, each with a reason. These cover a retiring model with no
    regression run for it (matched by name, case-insensitive), a FAIL run, errors, unpinned or
    unresolved Azure records, a missing replacement, scan errors and files not scanned, data
