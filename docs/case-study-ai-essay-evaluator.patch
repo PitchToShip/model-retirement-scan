@@ -1,0 +1,17 @@
+diff --git a/src/ai_essay_evaluator/evaluator/cli.py b/src/ai_essay_evaluator/evaluator/cli.py
+index 1d60f52..9f18fd8 100644
+--- a/src/ai_essay_evaluator/evaluator/cli.py
++++ b/src/ai_essay_evaluator/evaluator/cli.py
+@@ -99,9 +99,9 @@ def grader(
+     # Determine the AI model if not provided
+     if ai_model is None:
+         model_mapping = {
+-            "extended": "gpt-4o-mini",
+-            "item-specific": "gpt-4o-mini",
+-            "short": "gpt-4o-mini",
++            "extended": "gpt-6-luna",
++            "item-specific": "gpt-6-luna",
++            "short": "gpt-6-luna",
+         }
+         ai_model = model_mapping.get(scoring_format)
+ 
