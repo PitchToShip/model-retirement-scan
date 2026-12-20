@@ -1005,7 +1005,7 @@ class CliTests(TempDirCase):
             "version_not_pinned", "unresolved", "not_listed", "loops", "loop_without_configs",
             "type_unknown_retiring", "earliest_retirement"})
         self.assertEqual(payload["summary"]["earliest_retirement"], "2027-01-14")
-        self.assertEqual(payload["data"]["fetched"], "2026-12-16")
+        self.assertEqual(payload["data"]["fetched"], "2026-12-20")
         dep = payload["deployments"][0]
         for key in ("source", "file", "line", "resource_group", "account", "deployment_name", "kind",
                     "model_format", "model_name", "model_version", "sku_name", "sku_capacity",

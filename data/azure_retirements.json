@@ -2,9 +2,9 @@
   "schema_version": 1,
   "source_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule",
   "lifecycle_url": "https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirements",
-  "fetched": "2026-12-16",
+  "fetched": "2026-12-20",
   "page_updated_at": "2026-12-16T01:08:00Z",
-  "page_sha256": "a2d9cd87042f73de0aeaa8265c1c346eb7f7693ffeeace02208e00d7274a112c",
+  "page_sha256": "9097ba3543cf3fb193a6938550980eba795bfb14cd1056ac918c580a0334fb63",
   "rules": {
     "auto_upgrade": "Lifecycle page (fetched the same day): for Global Standard, Data Zone Standard and Standard deployment types, Microsoft manages automatic upgrades when a model version is retired. Provisioned deployments are NOT auto-upgraded; Provisioned customers must migrate by hand. For gpt-4o 2024-05-13 the shared retirement date does not imply automatic upgrades for Global Batch. Batch deployments follow side-by-side migration. Priority Processing upgrades like Standard.",
     "version_upgrade_option": "versionUpgradeOption on a deployment: OnceNewDefaultVersionAvailable, OnceCurrentVersionExpired, or NoAutoUpgrade (never auto-upgrade: the deployment stops working at retirement).",
@@ -24,7 +24,7 @@
   ],
   "footnotes": {
     "Foundry Models sold by Azure / Azure OpenAI:2": "All active customer-facing base-model inference offers for gpt-4o version 2024-05-13 in Azure public cloud retire on January 14, 2027, in all applicable regions. These offers include Global Standard, Data Zone Standard, Regional Provisioned, Global Provisioned, Data Zone Provisioned, and Global Batch. Regional Standard deployments retired on March 31, 2026; that date is unchanged.",
-    "Foundry Models sold by Azure / Azure OpenAI:3": "April 14, 2027 applies to all active customer-facing base-model inference offers in all applicable regions in Azure public cloud for gpt-4o versions 2024-08-06 and 2024-11-20, gpt-4o-mini version 2024-07-18, and gpt-4.1-mini version 2025-04-14. Already-retired Regional Standard deployments remain retired. For fine-tuning training and deployment retirement dates, see the separate schedules below.",
+    "Foundry Models sold by Azure / Azure OpenAI:3": "The April 14, 2027 retirement covers all active customer-facing base-model inference offers for these four versions in all applicable Azure public cloud regions. Already-retired Regional Standard deployments remain retired. For fine-tuning training and deployment retirement dates, see the separate schedules below.",
     "Foundry Models sold by Azure / Azure OpenAI:4": "The listed replacement applies where gpt-5.6-sol or gpt-5.6-terra is available for your deployment type and region. These models aren't offered for Batch or Regional Standard deployments, and gpt-5.6-sol has limited Global Provisioned coverage. If the listed replacement isn't available, consider these starting points. They aren't tested equivalents, so evaluate them with your workload before you migrate: Global Batch and US Data Zone Batch : gpt-5.4 (2026-03-05) or gpt-5.4-mini (2026-03-17). EU Data Zone Batch : gpt-4.1 or gpt-4.1-mini (2025-04-14). Regional Standard : gpt-5.1 (2025-11-13), where available. Global Provisioned and Regional Provisioned : Check availability for your region.",
     "Foundry Models sold by Azure / Azure OpenAI:5": "See Azure Speech to text .",
     "Foundry Models sold by Azure / Azure OpenAI:6": "See Azure Text to speech .",
@@ -61,7 +61,7 @@
       "kind": "base",
       "lifecycle": "Deprecated",
       "retirement_date": "2027-04-14",
-      "replacement": null,
+      "replacement": "Global and Data Zone: gpt-6-luna (2026-09-22) Regional: gpt-5-mini (2025-08-07)",
       "footnotes": [
         3
       ]
@@ -95,7 +95,7 @@
       "kind": "base",
       "lifecycle": "Deprecated",
       "retirement_date": "2027-04-14",
-      "replacement": "gpt-5.1",
+      "replacement": "Global and Data Zone: gpt-6-luna (2026-09-22) Regional: gpt-5.1 (2025-11-13)",
       "footnotes": [
         3
       ]
@@ -107,7 +107,7 @@
       "kind": "base",
       "lifecycle": "Legacy",
       "retirement_date": "2027-04-14",
-      "replacement": "gpt-5.1",
+      "replacement": "Global and Data Zone: gpt-6-luna (2026-09-22) Regional: gpt-5.1 (2025-11-13)",
       "footnotes": [
         3
       ]
@@ -119,7 +119,7 @@
       "kind": "base",
       "lifecycle": "Deprecated",
       "retirement_date": "2027-04-14",
-      "replacement": null,
+      "replacement": "Global and Data Zone: gpt-6-luna (2026-09-22) Regional: gpt-5-mini (2025-08-07)",
       "footnotes": [
         3
       ]
@@ -556,8 +556,8 @@
       "section": "Foundry Models sold by Azure / Azure OpenAI",
       "kind": "base",
       "lifecycle": "GA",
-      "retirement_date": "2027-04-07",
-      "replacement": null,
+      "retirement_date": "2027-03-01",
+      "replacement": "gpt-image-2.6-flare",
       "footnotes": []
     },
     {
@@ -566,8 +566,8 @@
       "section": "Foundry Models sold by Azure / Azure OpenAI",
       "kind": "base",
       "lifecycle": "GA",
-      "retirement_date": "2027-06-16",
-      "replacement": null,
+      "retirement_date": "2027-03-01",
+      "replacement": "gpt-image-2.6-flare",
       "footnotes": []
     },
     {
@@ -576,8 +576,8 @@
       "section": "Foundry Models sold by Azure / Azure OpenAI",
       "kind": "base",
       "lifecycle": "GA",
-      "retirement_date": "2027-10-21",
-      "replacement": null,
+      "retirement_date": "2027-03-01",
+      "replacement": "gpt-image-2.6-flare or gpt-image-2.6-sunburst",
       "footnotes": []
     },
     {
@@ -601,13 +601,23 @@
       "footnotes": []
     },
     {
-      "name": "gpt-live-1",
-      "version": "2026-09-10",
+      "name": "gpt-image-2.6-flare",
+      "version": "2026-11-04",
       "section": "Foundry Models sold by Azure / Azure OpenAI",
       "kind": "base",
       "lifecycle": "GA",
-      "retirement_date": "2027-09-10",
-      "replacement": "gpt-live-1.1",
+      "retirement_date": "2027-11-04",
+      "replacement": null,
+      "footnotes": []
+    },
+    {
+      "name": "gpt-image-2.6-sunburst",
+      "version": "2026-11-04",
+      "section": "Foundry Models sold by Azure / Azure OpenAI",
+      "kind": "base",
+      "lifecycle": "GA",
+      "retirement_date": "2027-11-04",
+      "replacement": null,
       "footnotes": []
     },
     {
@@ -631,16 +641,6 @@
       "footnotes": []
     },
     {
-      "name": "gpt-realtime-1.5",
-      "version": "2026-02-23",
-      "section": "Foundry Models sold by Azure / Azure OpenAI",
-      "kind": "base",
-      "lifecycle": "GA",
-      "retirement_date": "2027-08-24",
-      "replacement": "gpt-realtime-2.1",
-      "footnotes": []
-    },
-    {
       "name": "gpt-realtime-2",
       "version": "2026-05-06",
       "section": "Foundry Models sold by Azure / Azure OpenAI",
@@ -648,26 +648,6 @@
       "lifecycle": "Preview",
       "retirement_date": "2027-01-20",
       "replacement": "gpt-realtime-2.1",
-      "footnotes": []
-    },
-    {
-      "name": "gpt-realtime-2.1",
-      "version": "2026-07-07",
-      "section": "Foundry Models sold by Azure / Azure OpenAI",
-      "kind": "base",
-      "lifecycle": "GA",
-      "retirement_date": "2027-07-31",
-      "replacement": null,
-      "footnotes": []
-    },
-    {
-      "name": "gpt-realtime-2.1-mini",
-      "version": "2026-07-07",
-      "section": "Foundry Models sold by Azure / Azure OpenAI",
-      "kind": "base",
-      "lifecycle": "GA",
-      "retirement_date": "2027-07-31",
-      "replacement": null,
       "footnotes": []
     },
     {

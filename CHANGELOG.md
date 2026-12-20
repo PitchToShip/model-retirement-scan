@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.1
+
+- Data check 2026-12-20 against the official pages (fetched with curl from the VM, HTTP 200 each, no access blocked):
+  - https://developers.openai.com/api/docs/deprecations.md, https://platform.claude.com/docs/en/about-claude/model-deprecations and https://aistudio.google.com/docs/deprecations: compared with `data/retirements.json` (254 IDs). Every ID in the file is still on its page. No dated ID on the Anthropic or Google page is missing from the file, and no listed shutdown date for an OpenAI ID that is still upcoming differs. No change; `data/retirements.json` keeps its 2026-12-16 fetched dates.
+  - https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule: changed. The page's updated-at stamp still reads 2026-12-16T01:08:00Z, but the table text differs. `data/azure_retirements.json` was rebuilt with `tools/azure_data_from_html.py --fetched 2026-12-20` (174 rows, was 176): `gpt-image-1-mini`, `gpt-image-1.5` and `gpt-image-2` now retire 2027-03-01 (were 2027-04-07, 2027-06-16 and 2027-10-21) with replacements `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst`; `gpt-4o` 2024-11-20 now lists a Global/Data Zone replacement `gpt-6-luna` and a Regional replacement `gpt-5.1`; four Azure OpenAI rows (`gpt-live-1`, `gpt-realtime-1.5`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini`) are no longer on the page; two rows were added (`gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`); one footnote was reworded.
+- New test `test_refresh_of_2026_12_20`; two fetched-date assertions moved to 2026-12-20.
+
 ## 1.4.0
 
 - New migration kit, run as `python3 migkit.py <command>`:

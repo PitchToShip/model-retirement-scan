@@ -244,6 +244,8 @@ To update: edit `data/retirements.json`. Every entry needs `id`, `shutdown_date`
 
 ### Data freshness
 
+Last checked 2026-12-20 against all four official pages (OpenAI, Anthropic, Google Gemini, Azure). OpenAI, Anthropic and Google: no change to any ID, shutdown date or listed replacement in `data/retirements.json`, which keeps its 2026-12-16 fetched dates. Azure: refreshed (`data/azure_retirements.json`, fetched 2026-12-20).
+
 Provider deprecation pages change, and dates can move. The data file is a snapshot, not a live feed. Every report header shows the source URL and the fetched date, so you can see how old the data is. Before you quote a date to anyone or act on a finding, open the source page and check the ID and the shutdown date again. Then update `data/retirements.json`.
 
 Each provider's data is dated separately. The Fetched column in the table above is the date that provider's page was read. Anthropic's Claude Platform on AWS, Claude Models on Google Cloud (Anthropic managed) and Microsoft Foundry follow the Anthropic page's dates. Partner-operated platforms, Amazon Bedrock and Claude Models on Google Cloud (Google managed), set their own schedules, so check them separately.
@@ -634,12 +636,11 @@ to your account. Step 3 needs the key variable for the provider you use in the e
 The Azure retirement data is `data/azure_retirements.json`, built from:
 
 - Source: https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
-- Fetched 2026-12-16. The page was last updated 2026-12-16T01:08:00Z.
+- Fetched 2026-12-20. The page's own updated-at stamp still reads 2026-12-16T01:08:00Z, but the table text changed after the 2026-12-16 fetch (see CHANGELOG 1.4.1).
 - Lifecycle page: https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirements.
   Its statements on upgrades and migration are kept in `lifecycle_quotes`.
 
-The file has 176 rows: 170 from the base-model table and 6 from the fine-tuned table. 174
-rows have a retirement date. Each row has a name, a version, a section, a replacement and
+The file has 174 rows. 172 rows have a retirement date. Each row has a name, a version, a section, a replacement and
 footnotes. When the same name and version appear in two sections, the row from the section
 "sold by Azure" is used.
 
@@ -648,7 +649,7 @@ To refresh the file, save the page yourself, then run the converter. It never fe
 ```sh
 curl -sSL -o schedule.html \
   https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
-python3 tools/azure_data_from_html.py schedule.html --fetched 2026-12-16 > data/azure_retirements.json
+python3 tools/azure_data_from_html.py schedule.html --fetched 2026-12-20 > data/azure_retirements.json
 ```
 
 ### Limits

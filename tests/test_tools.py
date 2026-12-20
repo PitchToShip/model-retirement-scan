@@ -111,8 +111,21 @@ class CommittedDataTests(unittest.TestCase):
         self.assertEqual(self.find("gpt-5.5", "2026-04-24")["retirement_date"], "2027-10-26")
         self.assertEqual(self.find("gpt-4o", "2024-08-06", "fine-tuned")["retirement_date"], "2027-10-01")
 
+    def test_refresh_of_2026_12_20(self):
+        # Refetched 2026-12-20: the page text changed within the day (its updated-at
+        # stamp did not), so rows were rebuilt with tools/azure_data_from_html.py.
+        self.assertEqual(len(self.data["models"]), 174)
+        self.assertEqual(self.find("gpt-image-1-mini", "2025-10-06")["retirement_date"], "2027-03-01")
+        self.assertEqual(self.find("gpt-image-1.5", "2025-12-16")["retirement_date"], "2027-03-01")
+        self.assertEqual(self.find("gpt-image-2", "2026-04-21")["retirement_date"], "2027-03-01")
+        self.assertIn("gpt-image-2.6-flare", self.find("gpt-image-2", "2026-04-21")["replacement"])
+        self.assertIn("gpt-6-luna", self.find("gpt-4o", "2024-11-20")["replacement"])
+        names = {m["name"] for m in self.data["models"]}
+        self.assertNotIn("gpt-live-1", names)
+        self.assertIn("gpt-image-2.6-sunburst", names)
+
     def test_every_row_is_well_formed(self):
-        self.assertEqual(self.data["fetched"], "2026-12-16")
+        self.assertEqual(self.data["fetched"], "2026-12-20")
         for m in self.data["models"]:
             self.assertRegex(m["name"], r"^\S+$")
             self.assertIn(m["kind"], ("base", "fine-tuned"))
