@@ -1,0 +1,15 @@
+{
+  "id": "chatcmpl-9Xq1A7b2",
+  "object": "chat.completion",
+  "created": 1767052800,
+  "model": "gpt-4.1-2025-04-14",
+  "choices": [
+    {
+      "index": 0,
+      "message": {"role": "assistant", "content": "Paris is the capital of France.", "refusal": null},
+      "logprobs": null,
+      "finish_reason": "stop"
+    }
+  ],
+  "usage": {"prompt_tokens": 23, "completion_tokens": 8, "total_tokens": 31}
+}

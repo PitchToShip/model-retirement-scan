@@ -1,0 +1,105 @@
+{
+  "tool_version": "1.3.0",
+  "scanned_root": "/work/sample-app",
+  "today": "2026-12-16",
+  "data_file": "data/retirements.json",
+  "data": {
+    "source_urls": [
+      "https://developers.openai.com/api/docs/deprecations",
+      "https://platform.claude.com/docs/en/about-claude/model-deprecations"
+    ],
+    "fetched": ["2026-12-16"]
+  },
+  "files_scanned": 4,
+  "finding_count": 4,
+  "summary": [
+    {
+      "model_id": "gpt-4o",
+      "shutdown_date": "2027-01-14",
+      "days_left": 29,
+      "status": "upcoming",
+      "replacement": "gpt-4.1",
+      "occurrences": 2,
+      "files": 1,
+      "provider": "openai"
+    },
+    {
+      "model_id": "claude-3-5-sonnet-20241022",
+      "shutdown_date": "2026-10-22",
+      "days_left": -55,
+      "status": "already retired",
+      "replacement": "claude-sonnet-4-5",
+      "occurrences": 1,
+      "files": 1,
+      "provider": "anthropic"
+    },
+    {
+      "model_id": "text-davinci-003",
+      "shutdown_date": "2026-01-04",
+      "days_left": -346,
+      "status": "already retired",
+      "replacement": "—",
+      "occurrences": 1,
+      "files": 1,
+      "provider": "openai"
+    }
+  ],
+  "findings": [
+    {
+      "file": "app/chat.py",
+      "line": 3,
+      "snippet": "client.chat(model=\"gpt-4o\")",
+      "model_id": "gpt-4o",
+      "shutdown_date": "2027-01-14",
+      "days_left": 29,
+      "status": "upcoming",
+      "replacement": "gpt-4.1",
+      "source_url": "https://developers.openai.com/api/docs/deprecations",
+      "provider": "openai"
+    },
+    {
+      "file": "app/chat.py",
+      "line": 9,
+      "snippet": "client.chat(model=\"gpt-4o\")",
+      "model_id": "gpt-4o",
+      "shutdown_date": "2027-01-14",
+      "days_left": 29,
+      "status": "upcoming",
+      "replacement": "gpt-4.1",
+      "source_url": "https://developers.openai.com/api/docs/deprecations",
+      "provider": "openai"
+    },
+    {
+      "file": "app/agent.py",
+      "line": 12,
+      "snippet": "model = \"claude-3-5-sonnet-20241022\"",
+      "model_id": "claude-3-5-sonnet-20241022",
+      "shutdown_date": "2026-10-22",
+      "days_left": -55,
+      "status": "already retired",
+      "replacement": "claude-sonnet-4-5",
+      "source_url": "https://platform.claude.com/docs/en/about-claude/model-deprecations",
+      "provider": "anthropic"
+    },
+    {
+      "file": "legacy/old.py",
+      "line": 1,
+      "snippet": "engine = \"text-davinci-003\"",
+      "model_id": "text-davinci-003",
+      "shutdown_date": "2026-01-04",
+      "days_left": -346,
+      "status": "already retired",
+      "replacement": "—",
+      "source_url": "https://developers.openai.com/api/docs/deprecations",
+      "provider": "openai"
+    }
+  ],
+  "not_scanned": {
+    "files": 2,
+    "by_reason": {"too large": 2},
+    "by_extension": {".pdf": 2},
+    "directories": {}
+  },
+  "skipped": [],
+  "errors": []
+}

@@ -1,0 +1,9 @@
+{
+  "currency": "USD",
+  "note": "Fill in from each vendor's pricing page; the tool does not ship prices.",
+  "models": {
+    "openai:gpt-4.1": {"input_per_million": 0, "output_per_million": 0, "source": "https://example.test/fill-in", "checked": "2026-01-01"},
+    "anthropic:claude-haiku-5-5": {"input_per_million": 0, "output_per_million": 0, "source": "https://example.test/fill-in", "checked": "2026-01-01"},
+    "gemini:gemini-2.5-flash": {"input_per_million": 0, "output_per_million": 0, "source": "https://example.test/fill-in", "checked": "2026-01-01"}
+  }
+}

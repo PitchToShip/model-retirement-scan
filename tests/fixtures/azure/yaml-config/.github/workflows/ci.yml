@@ -1,0 +1,11 @@
+name: evals
+on: [push]
+jobs:
+  eval:
+    runs-on: ubuntu-latest
+    steps:
+      - name: run
+        with:
+          model: gpt-4o
+          config: |
+            model: gpt-4o

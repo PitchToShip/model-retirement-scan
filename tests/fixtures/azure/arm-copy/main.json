@@ -1,0 +1,23 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "parameters": {
+    "deployments": { "type": "array", "defaultValue": [] }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.CognitiveServices/accounts/deployments",
+      "apiVersion": "2024-10-01",
+      "name": "[format('acct/{0}', parameters('deployments')[copyIndex()].name)]",
+      "copy": { "name": "deployments", "count": "[length(parameters('deployments'))]" },
+      "properties": {
+        "model": {
+          "format": "OpenAI",
+          "name": "[parameters('deployments')[copyIndex()].model.name]",
+          "version": "[parameters('deployments')[copyIndex()].model.version]"
+        }
+      },
+      "sku": { "name": "Standard", "capacity": 10 }
+    }
+  ]
+}

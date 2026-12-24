@@ -1,0 +1,99 @@
+{
+  "checked": "2026-12-17",
+  "note": "Rules for request parameters that a new model rejects (error) or that need attention (warning). Verified 17 Dec 2026 from the vendor statements given to the maintainer. Source URLs are base pages, marked verify: confirm the exact page before quoting a rule to a client.",
+  "rules": [
+    {
+      "id": "anthropic-api-2026-10-21-sampling",
+      "provider": "anthropic",
+      "model_regex": ".*",
+      "min_api_version": "2026-10-21",
+      "params": ["temperature", "top_p", "top_k"],
+      "severity": "error",
+      "message": "On Anthropic API version 2026-10-21 and later, requests with temperature, top_p or top_k return HTTP 400 on every model.",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "anthropic-opus-4-7-plus-sampling",
+      "provider": "anthropic",
+      "model_regex": "^claude-opus-(?:4-(?:[7-9]|[1-9][0-9])|(?:[5-9]|[1-9][0-9]))(?=-|$)",
+      "params": ["temperature", "top_p", "top_k"],
+      "severity": "error",
+      "message": "Claude Opus 4.7 and later reject temperature, top_p and top_k (HTTP 400).",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "anthropic-sonnet-5-plus-sampling",
+      "provider": "anthropic",
+      "model_regex": "^claude-sonnet-(?:[5-9]|[1-9][0-9])(?=-|$)",
+      "params": ["temperature", "top_p", "top_k"],
+      "severity": "error",
+      "message": "Claude Sonnet 5 and later reject temperature, top_p and top_k (HTTP 400).",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "anthropic-fable-5-plus-sampling",
+      "provider": "anthropic",
+      "model_regex": "^claude-fable-(?:[5-9]|[1-9][0-9])(?=-|$)",
+      "params": ["temperature", "top_p", "top_k"],
+      "severity": "error",
+      "message": "Claude Fable 5 and later reject temperature, top_p and top_k (HTTP 400).",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "anthropic-opus-4-7-plus-thinking-budget",
+      "provider": "anthropic",
+      "model_regex": "^claude-opus-(?:4-(?:[7-9]|[1-9][0-9])|(?:[5-9]|[1-9][0-9]))(?=-|$)",
+      "params": ["thinking"],
+      "when": {"type": "enabled"},
+      "severity": "error",
+      "message": "Claude Opus 4.7 and later reject thinking {type: enabled, budget_tokens} (HTTP 400).",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "anthropic-sonnet-5-plus-thinking-budget",
+      "provider": "anthropic",
+      "model_regex": "^claude-sonnet-(?:[5-9]|[1-9][0-9])(?=-|$)",
+      "params": ["thinking"],
+      "when": {"type": "enabled"},
+      "severity": "error",
+      "message": "Claude Sonnet 5 and later reject thinking {type: enabled, budget_tokens} (HTTP 400).",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "anthropic-fable-5-plus-thinking-budget",
+      "provider": "anthropic",
+      "model_regex": "^claude-fable-(?:[5-9]|[1-9][0-9])(?=-|$)",
+      "params": ["thinking"],
+      "when": {"type": "enabled"},
+      "severity": "error",
+      "message": "Claude Fable 5 and later reject thinking {type: enabled, budget_tokens} (HTTP 400).",
+      "source": "https://docs.anthropic.com",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    },
+    {
+      "id": "openai-gpt-6-luna-function-calling-reasoning",
+      "provider": "openai",
+      "model_regex": "^gpt-6-luna(?=-|$)",
+      "params": ["tools", "functions"],
+      "requires": {"reasoning_effort": "none"},
+      "severity": "warning",
+      "message": "OpenAI documents that Chat Completions function calling on gpt-6-luna needs reasoning effort \"none\". Set reasoning_effort to \"none\" in params, or check tool calls by hand.",
+      "source": "https://platform.openai.com/docs/models",
+      "source_status": "verify",
+      "checked": "2026-12-17"
+    }
+  ]
+}

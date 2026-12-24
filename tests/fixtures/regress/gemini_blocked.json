@@ -1,0 +1,7 @@
+{
+  "promptFeedback": {
+    "blockReason": "SAFETY",
+    "safetyRatings": [{"category": "HARM_CATEGORY_HARASSMENT", "probability": "HIGH"}]
+  },
+  "usageMetadata": {"promptTokenCount": 15, "totalTokenCount": 15}
+}

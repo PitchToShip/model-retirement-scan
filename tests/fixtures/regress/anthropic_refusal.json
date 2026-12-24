@@ -1,0 +1,12 @@
+{
+  "id": "msg_01RefusalExample0000000001",
+  "type": "message",
+  "role": "assistant",
+  "model": "claude-haiku-5-5",
+  "content": [
+    {"type": "text", "text": "I can't help with that."}
+  ],
+  "stop_reason": "refusal",
+  "stop_sequence": null,
+  "usage": {"input_tokens": 29, "output_tokens": 7}
+}

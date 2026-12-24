@@ -1,5 +1,32 @@
 # Changelog
 
+## 1.4.1
+
+- Data check 2026-12-20 against the official pages (fetched with curl from the VM, HTTP 200 each, no access blocked):
+  - https://developers.openai.com/api/docs/deprecations.md, https://platform.claude.com/docs/en/about-claude/model-deprecations and https://aistudio.google.com/docs/deprecations: compared with `data/retirements.json` (254 IDs). Every ID in the file is still on its page. No dated ID on the Anthropic or Google page is missing from the file, and no listed shutdown date for an OpenAI ID that is still upcoming differs. No change; `data/retirements.json` keeps its 2026-12-16 fetched dates.
+  - https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule: changed. The page's updated-at stamp still reads 2026-12-16T01:08:00Z, but the table text differs. `data/azure_retirements.json` was rebuilt with `tools/azure_data_from_html.py --fetched 2026-12-20` (174 rows, was 176): `gpt-image-1-mini`, `gpt-image-1.5` and `gpt-image-2` now retire 2027-03-01 (were 2027-04-07, 2027-06-16 and 2027-10-21) with replacements `gpt-image-2.6-flare` / `gpt-image-2.6-sunburst`; `gpt-4o` 2024-11-20 now lists a Global/Data Zone replacement `gpt-6-luna` and a Regional replacement `gpt-5.1`; four Azure OpenAI rows (`gpt-live-1`, `gpt-realtime-1.5`, `gpt-realtime-2.1`, `gpt-realtime-2.1-mini`) are no longer on the page; two rows were added (`gpt-image-2.6-flare`, `gpt-image-2.6-sunburst`); one footnote was reworded.
+- New test `test_refresh_of_2026_12_20`; two fetched-date assertions moved to 2026-12-20.
+
+## 1.4.0
+
+- New migration kit, run as `python3 migkit.py <command>`:
+  - `azure-iac PATH`: finds Azure OpenAI and Foundry model deployments in Bicep, ARM, Terraform and YAML (including azd `ai.yaml`) files, and resolves literal, parameter, variable, local and azd `${NAME=default}` values. Reports each deployment's retirement date, match, deployment type and upgrade outlook, and flags Provisioned, Batch and NoAutoUpgrade deployments for manual migration.
+  - `azure-inventory FILE...`: reads the output of `az cognitiveservices account deployment list -o json` (from files or `-` for stdin). Subscription IDs are not written to the reports.
+  - `capture` and `compare`: a regression harness for a prompt set. It calls OpenAI, Azure OpenAI, Anthropic and Gemini only when given a live model spec; a `replay:` spec compares against a saved capture file. Checks include expected text, JSON, a JSON Schema subset, substrings, regular expressions and length limits, with length, refusal, same-as-old and optional judge comparisons. Cost figures come only from a prices file that you supply.
+  - `params` and `paramcheck.py`: checks a prompt set's request parameters against rules in `data/param_rules.json` (checked 2026-12-17) for the model you are moving to. `temperature`, `top_p` and `top_k` are errors on Anthropic API version 2026-10-21 and later and on Claude Opus 4.7+, Sonnet 5+ and Fable 5+, which also reject `thinking` with `budget_tokens`; `gpt-6-luna` function calling without reasoning effort `none` is a warning. `capture` and `compare` run the check on the model they call; a rejected parameter makes `compare` FAIL unless `--drop-rejected-params` is given, and every drop is recorded in the reports. The findings appear in `regression.json`, `regression.md` and the hand-over report.
+  - The Anthropic API version is now a spec option (`anthropic_version`, default `2023-06-01`, unchanged).
+  - `report`: combines scan, Azure and regression reports into `handover.md` and `handover.json`, with a timeline, manual migration list, regression summary and open items.
+- New files: `azure_scan.py`, `regress.py`, `handover.py` and `migkit.py`.
+- `data/azure_retirements.json`: Azure model retirement dates, fetched 2026-12-16 from Microsoft's retirement schedule page (176 rows, with the lifecycle statements kept as `lifecycle_quotes`).
+- `tools/azure_data_from_html.py`: builds the Azure data file from a saved copy of the schedule page. It never fetches anything.
+- `examples/prompts.example.jsonl` and `examples/prices.example.json`: a sample prompt set and a prices template with zero values.
+- Provider API calls do not follow HTTP redirects.
+- `compare` prints an exact McNemar test on the paired pass and fail results. It is informational and does not change the PASS or FAIL result.
+- `azure-iac` and `azure-inventory` exit 2 when a file could not be read and nothing gated was found, so a CI gate does not pass on an unread file. Subscription IDs and GUIDs are redacted from every report string. Deployments whose type could not be resolved are listed under "Deployment type unknown (check whether Provisioned)".
+- `compare` treats every transport failure as a per-prompt error with the key removed; unexpected failures exit 2 without a traceback. The judge verdict is read from the first JSON object that holds a valid verdict, and conflicting verdicts are an error.
+- JSON Schema `pattern` uses ASCII character classes and `$` means end of string.
+- README: new Migration kit section, the intro mentions the kit, and the deployment-name limitation points to `azure-iac` and `azure-inventory`.
+
 ## 1.3.0
 
 - New composite GitHub Action (`action.yml`): `uses: PitchToShip/model-retirement-scan@main`. Inputs: `path` (default `.`), `fail-within` (default empty, which fails on any finding), `provider` (default `all`), `ignore-case` (default `false`) and `out-dir` (default `model-retirement-report`). Outputs: `findings` (count) and `report-path`. The action runs the scanner from its own folder with the runner's `python3`, passes inputs through environment variables, writes the Markdown report to the job summary, and refuses to scan a path that contains its own folder.

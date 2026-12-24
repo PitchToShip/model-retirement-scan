@@ -1,0 +1,73 @@
+{
+  "tool_version": "1.4.0",
+  "kind": "regression",
+  "created_at": "2026-12-16T09:00:00Z",
+  "prompts_file": "prompts.jsonl",
+  "prompts_sha256": "3f1c9a7e2b4d6a8f0c1e5b7d9a2f4c6e8b0d1f3a5c7e9b2d4f6a8c0e1b3d5f7a",
+  "judge": null,
+  "old": {"spec": "openai:gpt-4o", "provider": "openai", "model": "gpt-4o"},
+  "new": {"spec": "openai:gpt-6-luna", "provider": "openai", "model": "gpt-6-luna"},
+  "settings": {"threshold": 0.95, "max_length_ratio": 2.0, "require_same_as_old": false},
+  "summary": {
+    "prompts": 3,
+    "passed": 3,
+    "failed": 0,
+    "errors_old": 0,
+    "errors_new": 0,
+    "pass_rate": 1.0,
+    "threshold": 0.95,
+    "result": "PASS",
+    "regressions": 0,
+    "same_as_old": 1,
+    "latency_ms": {
+      "old": {"p50": 812.4, "p95": 1530.0, "mean": 905.1},
+      "new": {"p50": 640.2, "p95": 1210.7, "mean": 701.9}
+    },
+    "tokens": {
+      "old": {"input": 310, "output": 190},
+      "new": {"input": 310, "output": 205}
+    },
+    "cost": {"old": null, "new": null},
+    "cost_change_pct": null,
+    "judge": null
+  },
+  "notes": ["Checks are only as good as the prompt set."],
+  "results": [
+    {
+      "id": "p1",
+      "outcome": "pass",
+      "regression": false,
+      "old": {"output": "Paris.", "error": null, "refused": false, "finish_reason": "stop", "input_tokens": 40, "output_tokens": 3, "latency_ms": 701.2},
+      "new": {"output": "Paris.", "error": null, "refused": false, "finish_reason": "stop", "input_tokens": 40, "output_tokens": 3, "latency_ms": 588.0},
+      "checks": [{"name": "must_contain", "passed_old": true, "passed_new": true, "detail": "found 'Paris'"}],
+      "comparisons": [{"name": "length_ratio", "passed": true, "detail": "ratio 1.00"}],
+      "judge": null,
+      "cost_old": null,
+      "cost_new": null
+    },
+    {
+      "id": "p2",
+      "outcome": "pass",
+      "regression": false,
+      "old": {"output": "{\"city\": \"Oslo\"}", "error": null, "refused": false, "finish_reason": "stop", "input_tokens": 120, "output_tokens": 60, "latency_ms": 812.4},
+      "new": {"output": "{\"city\": \"Oslo\"}", "error": null, "refused": false, "finish_reason": "stop", "input_tokens": 120, "output_tokens": 66, "latency_ms": 640.2},
+      "checks": [{"name": "json", "passed_old": true, "passed_new": true, "detail": "ok"}],
+      "comparisons": [{"name": "length_ratio", "passed": true, "detail": "ratio 1.04"}],
+      "judge": null,
+      "cost_old": null,
+      "cost_new": null
+    },
+    {
+      "id": "p3",
+      "outcome": "pass",
+      "regression": false,
+      "old": {"output": "Four.", "error": null, "refused": false, "finish_reason": "stop", "input_tokens": 150, "output_tokens": 126, "latency_ms": 1530.0},
+      "new": {"output": "4.", "error": null, "refused": false, "finish_reason": "stop", "input_tokens": 150, "output_tokens": 136, "latency_ms": 1210.7},
+      "checks": [{"name": "regex", "passed_old": true, "passed_new": true, "detail": "matched"}],
+      "comparisons": [{"name": "length_ratio", "passed": true, "detail": "ratio 0.50"}],
+      "judge": null,
+      "cost_old": null,
+      "cost_new": null
+    }
+  ]
+}
